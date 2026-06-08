@@ -153,3 +153,49 @@ class KalshiSeries:
     frequency: str  # daily, weekly, etc.
     category: str
 
+
+@dataclass
+class KalshiOrder:
+    """A Kalshi order."""
+    order_id: str
+    ticker: str
+    side: str          # "yes" or "no"
+    action: str        # "buy" or "sell"
+    order_type: str    # "market" or "limit"
+    count: int         # Number of contracts
+    yes_price: Optional[int] = None   # Limit price in cents (1-99)
+    no_price: Optional[int] = None
+    status: str = "resting"           # resting, filled, canceled
+    filled_count: int = 0
+    remaining_count: int = 0
+    avg_price: Optional[float] = None  # Average fill price in dollars
+    created_at: datetime = field(default_factory=datetime.utcnow)
+
+    @property
+    def is_filled(self) -> bool:
+        return self.status == "filled" or self.filled_count >= self.count
+
+    @property
+    def cost_dollars(self) -> float:
+        """Approximate cost of the order in dollars."""
+        price = (self.yes_price or self.no_price or 50) / 100.0
+        return price * self.count
+
+
+@dataclass
+class KalshiFill:
+    """A Kalshi order fill."""
+    fill_id: str
+    order_id: str
+    ticker: str
+    side: str
+    action: str
+    count: int
+    yes_price: int   # In cents
+    no_price: int    # In cents
+    created_at: datetime = field(default_factory=datetime.utcnow)
+
+    @property
+    def price_dollars(self) -> float:
+        return self.yes_price / 100.0 if self.side == "yes" else self.no_price / 100.0
+

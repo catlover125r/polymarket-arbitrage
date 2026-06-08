@@ -25,10 +25,14 @@ class ApiConfig:
     polymarket_ws_url: str = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
     gamma_api_url: str = "https://gamma-api.polymarket.com"
     kalshi_api_url: str = "https://api.elections.kalshi.com/trade-api/v2"
+    # Polymarket credentials
     api_key: str = ""
     api_secret: str = ""
     passphrase: str = ""
     private_key: str = ""
+    # Kalshi credentials
+    kalshi_api_key: str = ""
+    kalshi_private_key: str = ""
     timeout_seconds: float = 30.0
     max_retries: int = 3
     retry_delay_seconds: float = 1.0
@@ -48,6 +52,8 @@ class TradingConfig:
     max_order_size: float = 200.0
     slippage_tolerance: float = 0.02
     order_timeout_seconds: float = 60.0
+    max_days_to_resolve: int = 3  # Skip markets resolving further out than this (0 = no filter)
+    min_hours_to_resolve: int = 4  # Skip markets resolving sooner than this (stale order books)
 
 
 @dataclass
@@ -165,6 +171,8 @@ def load_config(config_path: str = "config.yaml") -> BotConfig:
         "api_secret": "POLYMARKET_API_SECRET",
         "passphrase": "POLYMARKET_PASSPHRASE",
         "private_key": "POLYMARKET_PRIVATE_KEY",
+        "kalshi_api_key": "KALSHI_API_KEY",
+        "kalshi_private_key": "KALSHI_PRIVATE_KEY",
     })
     
     # Build config objects

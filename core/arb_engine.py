@@ -33,25 +33,29 @@ class ArbConfig:
     # Bundle arbitrage
     min_edge: float = 0.01  # Minimum edge required (1%)
     bundle_arb_enabled: bool = True
-    
+
     # Market-making
     min_spread: float = 0.05  # Minimum spread to MM (5c)
     mm_enabled: bool = True
     tick_size: float = 0.01
-    
+
     # Sizing
     default_order_size: float = 50.0
     min_order_size: float = 5.0
     max_order_size: float = 200.0
-    
+
     # Signal expiry
     signal_expiry_seconds: float = 5.0
-    
+
     # Fees (in basis points - 100 bps = 1%)
     # Polymarket: ~0% maker, ~1.5% taker
     maker_fee_bps: float = 0        # Limit orders adding liquidity
     taker_fee_bps: float = 150      # Taking liquidity (1.5%)
-    gas_cost_per_order: float = 0.02  # ~$0.02 on Polygon
+    gas_cost_per_order: float = 0.001  # ~$0.001 on Polygon (negligible)
+
+    # Resolution time filter (0 = disabled)
+    max_days_to_resolve: int = 3
+    min_hours_to_resolve: int = 4  # Skip markets too close to expiry (stale order books)
 
 
 @dataclass
@@ -117,14 +121,31 @@ class ArbEngine:
     def analyze(self, market_state: MarketState) -> list[Signal]:
         """
         Analyze a market state and generate trading signals.
-        
+
         Returns a list of signals (may be empty if no opportunities).
         """
         signals: list[Signal] = []
-        
+
+        # Skip markets outside the resolution time window
+        end_date = market_state.market.end_date
+        if end_date is not None:
+            hours_remaining = (end_date - datetime.utcnow()).total_seconds() / 3600
+            if self.config.min_hours_to_resolve > 0 and hours_remaining < self.config.min_hours_to_resolve:
+                logger.debug(
+                    f"Skipping {market_state.market.market_id}: resolves in "
+                    f"{hours_remaining:.1f}h < {self.config.min_hours_to_resolve}h floor (stale book risk)"
+                )
+                return signals
+            if self.config.max_days_to_resolve > 0 and hours_remaining > self.config.max_days_to_resolve * 24:
+                logger.debug(
+                    f"Skipping {market_state.market.market_id}: resolves in "
+                    f"{hours_remaining/24:.1f}d > {self.config.max_days_to_resolve}d ceiling"
+                )
+                return signals
+
         order_book = market_state.order_book
         market_id = market_state.market.market_id
-        
+
         # Check if previously tracked opportunities have expired
         self._check_expired_opportunities(market_id, order_book)
         

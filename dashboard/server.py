@@ -12,8 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, FileResponse
+import yaml
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,15 @@ class DashboardState:
 dashboard_state = DashboardState()
 
 
+def _deep_merge(base: dict, updates: dict) -> None:
+    """Recursively merge updates into base dict in-place."""
+    for key, value in updates.items():
+        if key in base and isinstance(base[key], dict) and isinstance(value, dict):
+            _deep_merge(base[key], value)
+        else:
+            base[key] = value
+
+
 def create_app() -> FastAPI:
     """Create the FastAPI application."""
     app = FastAPI(
@@ -194,7 +204,32 @@ def create_app() -> FastAPI:
     async def get_timing():
         """Get opportunity timing statistics."""
         return dashboard_state.timing
-    
+
+    _config_path = Path(__file__).parent.parent / "config.yaml"
+
+    @app.get("/api/config")
+    async def get_config():
+        """Return current config.yaml as JSON."""
+        try:
+            with open(_config_path) as f:
+                return yaml.safe_load(f) or {}
+        except Exception as e:
+            return JSONResponse({"error": str(e)}, status_code=500)
+
+    @app.post("/api/settings")
+    async def save_settings(request: Request):
+        """Merge posted settings into config.yaml."""
+        try:
+            updates = await request.json()
+            with open(_config_path) as f:
+                config = yaml.safe_load(f) or {}
+            _deep_merge(config, updates)
+            with open(_config_path, "w") as f:
+                yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+            return {"success": True}
+        except Exception as e:
+            return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):
         """WebSocket endpoint for real-time updates."""
@@ -241,1400 +276,997 @@ def get_embedded_html() -> str:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Polymarket Arbitrage Dashboard</title>
+    <title>Arbitrage Dashboard</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-primary: #0a0a0f;
-            --bg-secondary: #12121a;
-            --bg-card: #1a1a24;
-            --border-color: #2a2a3a;
-            --text-primary: #e0e0e0;
-            --text-secondary: #888;
-            --accent-green: #00ff88;
-            --accent-red: #ff4466;
-            --accent-blue: #4488ff;
-            --accent-yellow: #ffaa00;
-            --accent-purple: #aa66ff;
+            --bg-base:     #0a0a0d;
+            --bg-surface:  #111116;
+            --bg-raised:   #18181f;
+            --bg-hover:    #1e1e27;
+            --border:      rgba(255,255,255,0.07);
+            --border-mid:  rgba(255,255,255,0.11);
+            --text-1:      #e8e8ed;
+            --text-2:      #8b8b9a;
+            --text-3:      #4b5563;
+            --green:       #22c55e;
+            --green-dim:   rgba(34,197,94,0.12);
+            --red:         #ef4444;
+            --red-dim:     rgba(239,68,68,0.12);
+            --blue:        #3b82f6;
+            --blue-dim:    rgba(59,130,246,0.12);
+            --amber:       #f59e0b;
+            --amber-dim:   rgba(245,158,11,0.12);
+            --purple:      #8b5cf6;
         }
-        
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-        
+
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
         body {
-            font-family: 'JetBrains Mono', 'Fira Code', 'SF Mono', monospace;
-            background: var(--bg-primary);
-            color: var(--text-primary);
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+            background: var(--bg-base);
+            color: var(--text-1);
+            font-size: 13px;
+            line-height: 1.5;
             min-height: 100vh;
-            overflow-x: hidden;
         }
         
-        .header {
-            background: linear-gradient(135deg, var(--bg-secondary) 0%, var(--bg-card) 100%);
-            border-bottom: 1px solid var(--border-color);
-            padding: 1rem 2rem;
+        /* ── Layout ── */
+        .topbar {
+            height: 52px;
             display: flex;
+            align-items: center;
             justify-content: space-between;
-            align-items: center;
+            padding: 0 24px;
+            border-bottom: 1px solid var(--border);
+            background: var(--bg-surface);
+            position: sticky;
+            top: 0;
+            z-index: 100;
         }
-        
-        .logo {
-            font-size: 1.5rem;
-            font-weight: 700;
-            background: linear-gradient(135deg, var(--accent-green) 0%, var(--accent-blue) 100%);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
+        .topbar-left { display: flex; align-items: center; gap: 20px; }
+        .wordmark { font-size: 14px; font-weight: 700; color: var(--text-1); letter-spacing: -0.3px; }
+        .wordmark span { color: var(--text-2); font-weight: 400; }
+
+        .topbar-right { display: flex; align-items: center; gap: 12px; }
+
+        .status-pill {
+            display: flex; align-items: center; gap: 6px;
+            padding: 4px 10px;
+            border-radius: 6px;
+            border: 1px solid var(--border-mid);
+            font-size: 12px;
+            font-weight: 500;
+            color: var(--text-2);
         }
-        
-        .status {
-            display: flex;
-            align-items: center;
-            gap: 1rem;
-        }
-        
-        .status-indicator {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            padding: 0.5rem 1rem;
-            background: var(--bg-card);
-            border-radius: 8px;
-            border: 1px solid var(--border-color);
-        }
-        
         .status-dot {
-            width: 10px;
-            height: 10px;
+            width: 6px; height: 6px;
             border-radius: 50%;
-            animation: pulse 2s infinite;
-        }
-        
-        .status-dot.running {
-            background: var(--accent-green);
-            box-shadow: 0 0 10px var(--accent-green);
-        }
-        
-        .status-dot.stopped {
-            background: var(--accent-red);
-        }
-        
-        @keyframes pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.5; }
-        }
-        
-        .mode-badge {
-            padding: 0.25rem 0.75rem;
-            border-radius: 4px;
-            font-size: 0.75rem;
-            font-weight: 600;
-            text-transform: uppercase;
-        }
-        
-        .mode-badge.dry-run {
-            background: var(--accent-yellow);
-            color: #000;
-        }
-        
-        .mode-badge.live {
-            background: var(--accent-red);
-            color: #fff;
-        }
-        
-        .dashboard {
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            grid-template-rows: auto auto 1fr;
-            gap: 1rem;
-            padding: 1rem;
-            max-width: 1800px;
-            margin: 0 auto;
-        }
-        
-        .card {
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
-            border-radius: 12px;
-            overflow: hidden;
-        }
-        
-        .card-header {
-            padding: 1rem;
-            border-bottom: 1px solid var(--border-color);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-        
-        .card-title {
-            font-size: 0.875rem;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            color: var(--text-secondary);
-        }
-        
-        .card-body {
-            padding: 1rem;
-        }
-        
-        /* Metric Cards */
-        .metrics {
-            grid-column: span 4;
-            display: grid;
-            grid-template-columns: repeat(6, 1fr);
-            gap: 1rem;
-        }
-        
-        .metric-card {
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
-            border-radius: 12px;
-            padding: 1.25rem;
-            text-align: center;
-        }
-        
-        .metric-label {
-            font-size: 0.75rem;
-            color: var(--text-secondary);
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-bottom: 0.5rem;
-        }
-        
-        .metric-value {
-            font-size: 1.75rem;
-            font-weight: 700;
-        }
-        
-        .metric-value.positive {
-            color: var(--accent-green);
-        }
-        
-        .metric-value.negative {
-            color: var(--accent-red);
-        }
-        
-        .metric-value.neutral {
-            color: var(--accent-blue);
-        }
-        
-        .metric-change {
-            font-size: 0.75rem;
-            margin-top: 0.25rem;
-        }
-        
-        /* Opportunities Card */
-        .opportunities-card {
-            grid-column: span 2;
-            grid-row: span 2;
-        }
-        
-        .opportunity-list {
-            max-height: 400px;
-            overflow-y: auto;
-        }
-        
-        .opportunity-item {
-            padding: 0.75rem;
-            border-bottom: 1px solid var(--border-color);
-            display: grid;
-            grid-template-columns: auto 1fr auto;
-            gap: 0.75rem;
-            align-items: center;
-        }
-        
-        .opportunity-item:last-child {
-            border-bottom: none;
-        }
-        
-        .opportunity-type {
-            padding: 0.25rem 0.5rem;
-            border-radius: 4px;
-            font-size: 0.7rem;
-            font-weight: 600;
-            text-transform: uppercase;
-        }
-        
-        .opportunity-type.bundle-long {
-            background: rgba(0, 255, 136, 0.2);
-            color: var(--accent-green);
-        }
-        
-        .opportunity-type.bundle-short {
-            background: rgba(255, 68, 102, 0.2);
-            color: var(--accent-red);
-        }
-        
-        .opportunity-type.mm {
-            background: rgba(68, 136, 255, 0.2);
-            color: var(--accent-blue);
-        }
-        
-        .opportunity-details {
-            font-size: 0.8rem;
-        }
-        
-        .opportunity-market {
-            color: var(--text-primary);
-            margin-bottom: 0.25rem;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            max-width: 250px;
-        }
-        
-        .opportunity-edge {
-            color: var(--accent-green);
-            font-weight: 600;
-        }
-        
-        .opportunity-time {
-            font-size: 0.7rem;
-            color: var(--text-secondary);
-        }
-        
-        /* Portfolio Card */
-        .portfolio-card {
-            grid-column: span 2;
-        }
-        
-        .position-list {
-            max-height: 200px;
-            overflow-y: auto;
-        }
-        
-        .position-item {
-            display: grid;
-            grid-template-columns: 1fr auto auto;
-            gap: 1rem;
-            padding: 0.5rem 0;
-            border-bottom: 1px solid var(--border-color);
-            font-size: 0.85rem;
-        }
-        
-        .position-item:last-child {
-            border-bottom: none;
-        }
-        
-        /* Risk Card */
-        .risk-card {
-            grid-column: span 2;
-        }
-        
-        .risk-bar {
-            height: 8px;
-            background: var(--bg-secondary);
-            border-radius: 4px;
-            overflow: hidden;
-            margin: 0.5rem 0;
-        }
-        
-        .risk-bar-fill {
-            height: 100%;
-            border-radius: 4px;
-            transition: width 0.3s ease;
-        }
-        
-        .risk-bar-fill.safe {
-            background: var(--accent-green);
-        }
-        
-        .risk-bar-fill.warning {
-            background: var(--accent-yellow);
-        }
-        
-        .risk-bar-fill.danger {
-            background: var(--accent-red);
-        }
-        
-        .risk-item {
-            margin-bottom: 1rem;
-        }
-        
-        .risk-label {
-            display: flex;
-            justify-content: space-between;
-            font-size: 0.8rem;
-            margin-bottom: 0.25rem;
-        }
-        
-        /* Activity Feed */
-        .activity-card {
-            grid-column: span 2;
-            grid-row: span 2;
-        }
-        
-        .activity-list {
-            max-height: 400px;
-            overflow-y: auto;
-        }
-        
-        .activity-item {
-            padding: 0.5rem;
-            border-bottom: 1px solid var(--border-color);
-            font-size: 0.8rem;
-            display: flex;
-            gap: 0.75rem;
-            align-items: flex-start;
-        }
-        
-        .activity-icon {
-            width: 24px;
-            height: 24px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 0.7rem;
+            background: var(--text-3);
             flex-shrink: 0;
         }
-        
-        .activity-icon.order {
-            background: rgba(68, 136, 255, 0.2);
-            color: var(--accent-blue);
+        .status-dot.running { background: var(--green); }
+        .status-dot.stopped { background: var(--red); }
+
+        .mode-tag {
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.4px;
+            text-transform: uppercase;
         }
-        
-        .activity-icon.fill {
-            background: rgba(0, 255, 136, 0.2);
-            color: var(--accent-green);
+        .mode-tag.dry-run { background: var(--amber-dim); color: var(--amber); }
+        .mode-tag.live    { background: var(--red-dim);   color: var(--red);   }
+
+        .page { max-width: 1600px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+
+        /* ── Stat bar ── */
+        .stat-bar {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 1px;
+            background: var(--border);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            overflow: hidden;
         }
-        
-        .activity-icon.cancel {
-            background: rgba(255, 68, 102, 0.2);
-            color: var(--accent-red);
+        .stat-cell {
+            background: var(--bg-surface);
+            padding: 14px 16px;
         }
-        
-        .activity-icon.signal {
-            background: rgba(170, 102, 255, 0.2);
-            color: var(--accent-purple);
+        .stat-label {
+            font-size: 11px;
+            font-weight: 500;
+            color: var(--text-2);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 6px;
         }
-        
-        .activity-content {
-            flex: 1;
+        .stat-value {
+            font-size: 20px;
+            font-weight: 700;
+            color: var(--text-1);
+            line-height: 1;
         }
-        
-        .activity-message {
-            color: var(--text-primary);
+        .stat-value.pos { color: var(--green); }
+        .stat-value.neg { color: var(--red); }
+        .stat-value.neu { color: var(--blue); }
+
+        /* ── Grid row ── */
+        .row { display: grid; gap: 12px; }
+        .row-2 { grid-template-columns: 1fr 1fr; }
+        .row-3 { grid-template-columns: 1fr 1fr 1fr; }
+        .row-4 { grid-template-columns: repeat(4, 1fr); }
+
+        /* ── Card ── */
+        .card {
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
         }
-        
-        .activity-time {
-            color: var(--text-secondary);
-            font-size: 0.7rem;
+        .card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border);
+            flex-shrink: 0;
         }
-        
-        /* Operational Stats Card */
-        .operational-card {
-            grid-column: span 2;
+        .card-title {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-2);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
         }
-        
-        .op-stats-grid {
+        .card-meta {
+            font-size: 11px;
+            color: var(--text-3);
+        }
+        .card-body { padding: 0; flex: 1; overflow: hidden; }
+        .card-body.pad { padding: 16px; }
+
+        /* ── Table rows ── */
+        .trow {
+            display: grid;
+            padding: 10px 16px;
+            border-bottom: 1px solid var(--border);
+            align-items: center;
+            gap: 12px;
+        }
+        .trow:last-child { border-bottom: none; }
+        .trow:hover { background: var(--bg-raised); }
+
+        .opp-row { grid-template-columns: 80px 1fr 60px 80px; }
+        .activity-row { grid-template-columns: 8px 1fr 70px; align-items: start; gap: 10px; }
+        .market-row { grid-template-columns: 1fr 80px 60px 50px; }
+        .timing-row { grid-template-columns: 1fr 70px 50px; }
+
+        .scroll-body { overflow-y: auto; max-height: 320px; }
+        .scroll-body-lg { overflow-y: auto; max-height: 420px; }
+
+        /* ── Type tags ── */
+        .tag {
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            white-space: nowrap;
+        }
+        .tag-long    { background: var(--green-dim); color: var(--green); }
+        .tag-short   { background: var(--red-dim);   color: var(--red);   }
+        .tag-mm      { background: var(--blue-dim);  color: var(--blue);  }
+        .tag-cross   { background: var(--amber-dim); color: var(--amber); }
+        .tag-neutral { background: var(--bg-raised); color: var(--text-2); }
+
+        .cat-tag {
+            display: inline-block;
+            padding: 2px 5px;
+            border-radius: 3px;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            background: var(--bg-raised);
+            color: var(--text-2);
+        }
+
+        /* ── Text utils ── */
+        .text-green { color: var(--green); }
+        .text-red   { color: var(--red); }
+        .text-blue  { color: var(--blue); }
+        .text-dim   { color: var(--text-2); }
+        .text-muted { color: var(--text-3); }
+        .text-bold  { font-weight: 600; }
+        .truncate   { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+        /* ── Risk bars ── */
+        .risk-section { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+        .risk-section:last-child { border-bottom: none; }
+        .risk-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-size: 12px; }
+        .risk-row .label { color: var(--text-2); }
+        .risk-row .value { color: var(--text-1); font-weight: 500; font-variant-numeric: tabular-nums; }
+        .bar-track { height: 4px; background: var(--bg-raised); border-radius: 2px; overflow: hidden; }
+        .bar-fill { height: 100%; border-radius: 2px; transition: width 0.4s ease; }
+        .bar-fill.safe    { background: var(--green); }
+        .bar-fill.warning { background: var(--amber); }
+        .bar-fill.danger  { background: var(--red); }
+
+        .kill-switch-alert {
+            margin: 12px 16px;
+            padding: 10px 14px;
+            background: var(--red-dim);
+            border: 1px solid var(--red);
+            border-radius: 6px;
+            color: var(--red);
+            font-size: 12px;
+            font-weight: 600;
+            text-align: center;
+        }
+
+        /* ── Op stats ── */
+        .op-grid {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
-            gap: 0.75rem;
+            gap: 1px;
+            background: var(--border);
         }
-        
-        .op-stat {
-            background: var(--bg-secondary);
-            padding: 1rem;
-            border-radius: 8px;
+        .op-cell {
+            background: var(--bg-surface);
+            padding: 14px;
             text-align: center;
         }
-        
-        .op-stat-value {
-            font-size: 1.5rem;
-            font-weight: 700;
-            color: var(--accent-blue);
-        }
-        
-        .op-stat-value.active {
-            color: var(--accent-green);
-        }
-        
-        .op-stat-label {
-            font-size: 0.7rem;
-            color: var(--text-secondary);
-        }
-        
-        /* Cross-Platform Arbitrage Card */
-        .cross-platform-card {
-            grid-column: span 2;
-            border: 1px solid rgba(255, 165, 0, 0.3);
-        }
-        
-        .cross-platform-header {
+        .op-value { font-size: 18px; font-weight: 700; color: var(--text-1); }
+        .op-value.active { color: var(--green); }
+        .op-label { font-size: 10px; color: var(--text-3); margin-top: 3px; text-transform: uppercase; letter-spacing: 0.4px; }
+
+        .uptime-row {
+            padding: 12px 16px;
             display: flex;
             justify-content: space-between;
             align-items: center;
+            border-top: 1px solid var(--border);
         }
-        
-        .cross-platform-badge {
-            background: linear-gradient(135deg, #ff6b35, #f7931a);
-            padding: 0.25rem 0.75rem;
-            border-radius: 12px;
-            font-size: 0.7rem;
-            font-weight: 600;
+        .uptime-label { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.5px; }
+        .uptime-value { font-size: 14px; font-weight: 600; color: var(--text-1); font-variant-numeric: tabular-nums; }
+
+        .progress-wrap { padding: 12px 16px; border-top: 1px solid var(--border); }
+        .progress-header { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 11px; color: var(--text-2); }
+        .progress-track { height: 3px; background: var(--bg-raised); border-radius: 2px; overflow: hidden; }
+        .progress-fill { height: 100%; background: var(--blue); border-radius: 2px; transition: width 0.3s; }
+        .progress-detail { font-size: 10px; color: var(--text-3); margin-top: 5px; }
+
+        /* ── Opp feed ── */
+        .opp-feed-item {
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border);
+            display: grid;
+            grid-template-columns: 72px 1fr;
+            gap: 12px;
+            align-items: start;
         }
-        
-        /* Live Opportunities Feed */
-        .opportunities-feed {
-            grid-column: span 2;
-            max-height: 600px;
-            overflow-y: auto;
-        }
-        
-        .opp-card {
-            background: var(--bg-secondary);
-            border-radius: 12px;
-            padding: 1rem;
-            margin-bottom: 0.75rem;
-            border-left: 4px solid var(--accent-green);
-            transition: transform 0.2s, box-shadow 0.2s;
-        }
-        
-        .opp-card:hover {
-            transform: translateX(4px);
-            box-shadow: 0 4px 12px rgba(0, 255, 136, 0.1);
-        }
-        
-        .opp-card.cross-platform {
-            border-left-color: #f7931a;
-        }
-        
-        .opp-card.polymarket {
-            border-left-color: #8b5cf6;
-        }
-        
-        .opp-card.kalshi {
-            border-left-color: #3b82f6;
-        }
-        
-        .opp-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            margin-bottom: 0.75rem;
-        }
-        
-        .opp-category {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.5rem;
-        }
-        
-        .opp-badge {
-            background: var(--bg-primary);
-            padding: 0.2rem 0.5rem;
+        .opp-feed-item:last-child { border-bottom: none; }
+        .opp-feed-item:hover { background: var(--bg-raised); }
+
+        .opp-left { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+        .opp-edge { font-size: 15px; font-weight: 700; color: var(--green); font-variant-numeric: tabular-nums; }
+        .opp-right {}
+        .opp-title { font-size: 12px; font-weight: 500; color: var(--text-1); margin-bottom: 6px; line-height: 1.4; }
+        .opp-platforms { display: flex; flex-direction: column; gap: 4px; }
+        .opp-platform-line {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 5px 8px;
+            background: var(--bg-raised);
             border-radius: 4px;
-            font-size: 0.65rem;
-            font-weight: 700;
-            text-transform: uppercase;
+            font-size: 11px;
         }
-        
-        .opp-badge.nfl { background: #1a472a; color: #4ade80; }
-        .opp-badge.nba { background: #1e3a5f; color: #60a5fa; }
-        .opp-badge.politics { background: #4a1d6a; color: #c084fc; }
-        .opp-badge.crypto { background: #5c4b1a; color: #fbbf24; }
-        .opp-badge.soccer { background: #1a3d3d; color: #2dd4bf; }
-        .opp-badge.cross { background: #5c3d1a; color: #f7931a; }
-        
-        .opp-edge {
-            font-size: 1.1rem;
-            font-weight: 700;
-            color: var(--accent-green);
-        }
-        
-        .opp-title {
-            font-size: 0.95rem;
-            font-weight: 600;
-            color: var(--text-primary);
-            margin-bottom: 0.5rem;
-        }
-        
-        .opp-market-info {
-            font-size: 0.7rem;
-            color: var(--text-muted);
-            margin-bottom: 0.75rem;
-        }
-        
-        .opp-platforms {
-            display: flex;
-            flex-direction: column;
-            gap: 0.5rem;
-        }
-        
-        .opp-platform-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 0.5rem;
-            background: var(--bg-primary);
-            border-radius: 6px;
-        }
-        
-        .opp-platform-name {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            font-size: 0.8rem;
-            font-weight: 500;
-        }
-        
-        .opp-platform-icon {
-            width: 20px;
-            height: 20px;
-            border-radius: 4px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 0.6rem;
-            font-weight: 700;
-        }
-        
-        .opp-platform-icon.poly { background: #8b5cf6; }
-        .opp-platform-icon.kalshi { background: #f7931a; }
-        
-        .opp-platform-price {
-            font-size: 0.9rem;
-            font-weight: 700;
-        }
-        
-        .opp-platform-price.buy { color: var(--accent-green); }
-        .opp-platform-price.sell { color: #ef4444; }
-        
-        .opp-status {
-            display: flex;
-            align-items: center;
-            gap: 0.25rem;
-            font-size: 0.65rem;
-            color: var(--accent-green);
-        }
-        
-        .opp-status-dot {
-            width: 6px;
-            height: 6px;
-            background: var(--accent-green);
-            border-radius: 50%;
-            animation: pulse 2s infinite;
-        }
-        
-        .no-opportunities {
-            text-align: center;
-            padding: 2rem;
-            color: var(--text-muted);
-        }
-        
-        .platform-stats {
+        .opp-platform-name { color: var(--text-2); font-weight: 500; }
+        .opp-platform-price { font-weight: 600; font-variant-numeric: tabular-nums; }
+        .opp-platform-price.buy  { color: var(--green); }
+        .opp-platform-price.sell { color: var(--red); }
+        .opp-meta { font-size: 10px; color: var(--text-3); margin-top: 5px; }
+
+        /* ── Timing ── */
+        .timing-stat-grid {
             display: grid;
             grid-template-columns: repeat(4, 1fr);
-            gap: 0.75rem;
-            margin-bottom: 1rem;
+            gap: 1px;
+            background: var(--border);
         }
-        
-        .platform-stat {
-            background: var(--bg-secondary);
-            padding: 0.75rem;
-            border-radius: 8px;
-            text-align: center;
-        }
-        
-        .platform-stat-value {
-            font-size: 1.25rem;
-            font-weight: 700;
-        }
-        
-        .platform-stat-value.polymarket {
-            color: #8b5cf6;
-        }
-        
-        .platform-stat-value.kalshi {
-            color: #f7931a;
-        }
-        
-        .platform-stat-value.matched {
-            color: var(--accent-green);
-        }
-        
-        .platform-stat-value.cross-opp {
-            color: #ff6b35;
-        }
-        
-        .platform-stat-label {
-            font-size: 0.65rem;
-            color: var(--text-secondary);
-            margin-top: 0.25rem;
-        }
-        
-        .platform-stat-status {
-            font-size: 0.6rem;
-            margin-top: 0.35rem;
-            padding: 0.15rem 0.4rem;
-            border-radius: 4px;
-            background: var(--bg-tertiary);
-        }
-        
-        .platform-stat-status.loading {
-            color: var(--accent-yellow);
-            animation: pulse 1.5s infinite;
-        }
-        
-        .platform-stat-status.ready {
-            color: var(--accent-green);
-        }
-        
-        .platform-stat-status.scanning {
-            color: var(--accent-blue);
-        }
-        
-        @keyframes pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.5; }
-        }
-        
-        .cross-opp-list {
-            max-height: 200px;
-            overflow-y: auto;
-        }
-        
-        .cross-opp-item {
+        .timing-cell { background: var(--bg-surface); padding: 12px; text-align: center; }
+        .timing-value { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+        .timing-value.fast   { color: var(--green); }
+        .timing-value.medium { color: var(--amber); }
+        .timing-value.slow   { color: var(--red); }
+        .timing-value.neu    { color: var(--text-1); }
+        .timing-label { font-size: 10px; color: var(--text-3); margin-top: 3px; text-transform: uppercase; letter-spacing: 0.4px; }
+
+        .bucket-row {
             display: grid;
-            grid-template-columns: auto 1fr auto auto;
-            gap: 1rem;
-            padding: 0.5rem;
-            border-bottom: 1px solid var(--border-color);
-            align-items: center;
-            font-size: 0.8rem;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 1px;
+            background: var(--border);
+            border-top: 1px solid var(--border);
         }
-        
-        .cross-opp-direction {
-            display: flex;
-            flex-direction: column;
-            gap: 0.25rem;
-        }
-        
-        .cross-opp-platform {
-            padding: 0.15rem 0.4rem;
-            border-radius: 4px;
-            font-size: 0.65rem;
-            font-weight: 600;
-        }
-        
-        .cross-opp-platform.buy {
-            background: rgba(0, 255, 136, 0.2);
-            color: var(--accent-green);
-        }
-        
-        .cross-opp-platform.sell {
-            background: rgba(255, 68, 102, 0.2);
-            color: var(--accent-red);
-        }
-        
-        /* Matched Pairs Cards - Like reference design */
-        .matched-pairs-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-            gap: 1rem;
-            max-height: 400px;
-            overflow-y: auto;
-            padding: 0.5rem;
-        }
-        
-        .pair-card {
-            background: var(--bg-secondary);
-            border-radius: 12px;
-            padding: 1rem;
-            border: 1px solid var(--border-color);
-            transition: all 0.2s ease;
-        }
-        
-        .pair-card:hover {
-            border-color: var(--accent-blue);
-            transform: translateY(-2px);
-        }
-        
-        .pair-card.has-arb {
-            border-color: var(--accent-green);
-            box-shadow: 0 0 20px rgba(0, 255, 136, 0.15);
-        }
-        
-        .pair-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-start;
-            margin-bottom: 0.75rem;
-        }
-        
-        .pair-sport-badge {
-            background: linear-gradient(135deg, #4488ff, #2266cc);
-            padding: 0.2rem 0.5rem;
-            border-radius: 6px;
-            font-size: 0.65rem;
-            font-weight: 700;
-            text-transform: uppercase;
-        }
-        
-        .pair-arb-badge {
-            background: linear-gradient(135deg, #00ff88, #00cc66);
-            color: #000;
-            padding: 0.2rem 0.6rem;
-            border-radius: 6px;
-            font-size: 0.65rem;
-            font-weight: 700;
-            display: flex;
-            align-items: center;
-            gap: 0.25rem;
-        }
-        
-        .pair-title {
-            font-weight: 600;
-            font-size: 0.9rem;
-            margin-bottom: 0.75rem;
-            line-height: 1.3;
-            color: var(--text-primary);
-        }
-        
-        .pair-platforms {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 0.75rem;
-        }
-        
-        .platform-box {
-            background: var(--bg-tertiary);
-            border-radius: 8px;
-            padding: 0.6rem;
-            text-align: center;
-        }
-        
-        .platform-name {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 0.4rem;
-            margin-bottom: 0.5rem;
-        }
-        
-        .platform-name .dot {
-            width: 8px;
-            height: 8px;
+        .bucket-cell { background: var(--bg-surface); padding: 10px; text-align: center; }
+        .bucket-count { font-size: 15px; font-weight: 700; }
+        .bucket-count.fast   { color: var(--green); }
+        .bucket-count.medium { color: var(--blue); }
+        .bucket-count.slow   { color: var(--amber); }
+        .bucket-count.vslow  { color: var(--red); }
+        .bucket-label { font-size: 10px; color: var(--text-3); margin-top: 2px; }
+
+        /* ── Activity dot ── */
+        .act-dot {
+            width: 6px; height: 6px;
             border-radius: 50%;
+            margin-top: 4px;
+            flex-shrink: 0;
         }
-        
-        .platform-name .dot.polymarket {
-            background: #8b5cf6;
-        }
-        
-        .platform-name .dot.kalshi {
-            background: #f7931a;
-        }
-        
-        .platform-name span {
-            font-size: 0.75rem;
-            font-weight: 600;
-        }
-        
-        .platform-prices {
-            display: flex;
-            justify-content: center;
-            gap: 0.5rem;
-            font-size: 0.85rem;
-        }
-        
-        .platform-prices .yes {
-            color: var(--accent-green);
-            font-weight: 700;
-        }
-        
-        .platform-prices .no {
-            color: var(--accent-red);
-            font-weight: 700;
-        }
-        
-        .platform-prices .divider {
-            color: var(--text-secondary);
-        }
-        
-        .pair-footer {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-top: 0.75rem;
-            padding-top: 0.5rem;
-            border-top: 1px solid var(--border-color);
-            font-size: 0.7rem;
-            color: var(--text-secondary);
-        }
-        
-        .pair-edge {
-            font-weight: 700;
-            font-size: 0.85rem;
-        }
-        
-        .pair-edge.positive {
-            color: var(--accent-green);
-        }
-        
-        .pair-edge.negative {
-            color: var(--text-secondary);
-        }
-        
-        .uptime-display {
+        .act-dot.fill   { background: var(--green); }
+        .act-dot.signal { background: var(--blue); }
+        .act-dot.other  { background: var(--text-3); }
+
+        /* ── Empty states ── */
+        .empty {
+            padding: 32px 16px;
             text-align: center;
-            padding: 1rem;
-            margin-top: 0.75rem;
-            background: var(--bg-secondary);
-            border-radius: 8px;
+            color: var(--text-3);
+            font-size: 12px;
         }
-        
-        .uptime-value {
-            font-size: 1.25rem;
-            font-weight: 600;
-            font-family: 'JetBrains Mono', monospace;
-            color: var(--accent-green);
-        }
-        
-        /* Timing Card */
-        .timing-card {
-            grid-column: span 2;
-        }
-        
-        .timing-stats {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 1rem;
-        }
-        
-        .timing-stat {
-            text-align: center;
-            padding: 0.75rem;
-            background: var(--bg-secondary);
-            border-radius: 8px;
-        }
-        
-        .timing-stat-value {
-            font-size: 1.5rem;
-            font-weight: 700;
-        }
-        
-        .timing-stat-value.fast {
-            color: var(--accent-green);
-        }
-        
-        .timing-stat-value.medium {
-            color: var(--accent-yellow);
-        }
-        
-        .timing-stat-value.slow {
-            color: var(--accent-red);
-        }
-        
-        .timing-stat-label {
-            font-size: 0.7rem;
-            color: var(--text-secondary);
-            text-transform: uppercase;
-            margin-top: 0.25rem;
-        }
-        
-        .timing-buckets {
-            display: flex;
-            gap: 0.5rem;
-            margin-top: 1rem;
-        }
-        
-        .timing-bucket {
-            flex: 1;
-            text-align: center;
-            padding: 0.5rem;
-            background: var(--bg-secondary);
-            border-radius: 6px;
-            font-size: 0.75rem;
-        }
-        
-        .timing-bucket-count {
-            font-size: 1.25rem;
-            font-weight: 600;
-            display: block;
-        }
-        
-        .timing-bucket.fast .timing-bucket-count {
-            color: var(--accent-green);
-        }
-        
-        .timing-bucket.medium .timing-bucket-count {
-            color: var(--accent-blue);
-        }
-        
-        .timing-bucket.slow .timing-bucket-count {
-            color: var(--accent-yellow);
-        }
-        
-        .timing-bucket.very-slow .timing-bucket-count {
-            color: var(--accent-red);
-        }
-        
-        .timing-recent {
-            margin-top: 1rem;
-            max-height: 150px;
-            overflow-y: auto;
-        }
-        
-        .timing-recent-item {
-            display: flex;
-            justify-content: space-between;
-            padding: 0.25rem 0;
-            font-size: 0.75rem;
-            border-bottom: 1px solid var(--border-color);
-        }
-        
-        .timing-duration {
-            font-weight: 600;
-        }
-        
-        .timing-duration.fast { color: var(--accent-green); }
-        .timing-duration.medium { color: var(--accent-yellow); }
-        .timing-duration.slow { color: var(--accent-red); }
-        
-        /* Markets Card */
-        .markets-card {
-            grid-column: span 2;
-        }
-        
-        .market-item {
-            display: grid;
-            grid-template-columns: 1fr auto auto auto;
-            gap: 1rem;
-            padding: 0.75rem;
-            border-bottom: 1px solid var(--border-color);
-            font-size: 0.85rem;
-        }
-        
-        .market-name {
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        
-        .market-price {
-            font-weight: 600;
-        }
-        
-        .market-spread {
-            color: var(--text-secondary);
-        }
-        
-        /* Scrollbar */
-        ::-webkit-scrollbar {
-            width: 6px;
-        }
-        
-        ::-webkit-scrollbar-track {
-            background: var(--bg-secondary);
-        }
-        
-        ::-webkit-scrollbar-thumb {
-            background: var(--border-color);
-            border-radius: 3px;
-        }
-        
-        ::-webkit-scrollbar-thumb:hover {
-            background: var(--text-secondary);
-        }
-        
-        /* Empty State */
-        .empty-state {
-            text-align: center;
-            padding: 2rem;
-            color: var(--text-secondary);
-        }
-        
-        .empty-icon {
-            font-size: 2rem;
-            margin-bottom: 0.5rem;
-        }
-        
-        /* Connection Status */
-        .connection-status {
+
+        /* ── Connection badge ── */
+        .conn-badge {
             position: fixed;
-            bottom: 1rem;
-            right: 1rem;
-            padding: 0.5rem 1rem;
-            border-radius: 8px;
-            font-size: 0.75rem;
-            background: var(--bg-card);
-            border: 1px solid var(--border-color);
+            bottom: 16px;
+            right: 16px;
+            padding: 5px 10px;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 500;
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            color: var(--text-2);
         }
-        
-        .connection-status.connected {
-            border-color: var(--accent-green);
+        .conn-badge.connected    { border-color: var(--green); color: var(--green); }
+        .conn-badge.disconnected { border-color: var(--red);   color: var(--red);   }
+
+        /* ── Scrollbar ── */
+        ::-webkit-scrollbar { width: 4px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: var(--bg-raised); border-radius: 2px; }
+        ::-webkit-scrollbar-thumb:hover { background: var(--border-mid); }
+
+
+        /* ── Settings drawer ── */
+        .settings-btn {
+            padding: 4px 12px;
+            border-radius: 6px;
+            border: 1px solid var(--border-mid);
+            background: var(--bg-raised);
+            color: var(--text-2);
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            font-family: inherit;
         }
-        
-        .connection-status.disconnected {
-            border-color: var(--accent-red);
+        .settings-btn:hover { background: var(--bg-hover); color: var(--text-1); }
+
+        .settings-overlay {
+            display: none;
+            position: fixed; inset: 0;
+            background: rgba(0,0,0,0.5);
+            z-index: 200;
         }
-        
-        @media (max-width: 1400px) {
-            .dashboard {
-                grid-template-columns: repeat(2, 1fr);
-            }
-            
-            .metrics {
-                grid-column: span 2;
-                grid-template-columns: repeat(3, 1fr);
-            }
-            
-            .opportunities-card,
-            .activity-card {
-                grid-column: span 2;
-                grid-row: span 1;
-            }
-            
-            .portfolio-card,
-            .risk-card,
-            .markets-card {
-                grid-column: span 2;
-            }
+        .settings-overlay.open { display: block; }
+
+        .settings-drawer {
+            position: fixed;
+            top: 0; right: -420px;
+            width: 420px; height: 100vh;
+            background: var(--bg-surface);
+            border-left: 1px solid var(--border-mid);
+            z-index: 201;
+            display: flex; flex-direction: column;
+            transition: right 0.25s ease;
+        }
+        .settings-drawer.open { right: 0; }
+
+        .settings-header {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 16px 20px;
+            border-bottom: 1px solid var(--border);
+            flex-shrink: 0;
+        }
+        .settings-title { font-size: 13px; font-weight: 600; color: var(--text-1); }
+        .settings-close {
+            background: none; border: none; color: var(--text-2);
+            font-size: 18px; cursor: pointer; padding: 2px 6px; line-height: 1;
+        }
+        .settings-close:hover { color: var(--text-1); }
+
+        .settings-body { flex: 1; overflow-y: auto; padding: 0 20px 20px; }
+
+        .settings-section { padding-top: 20px; }
+        .settings-section-title {
+            font-size: 10px; font-weight: 600; color: var(--text-3);
+            text-transform: uppercase; letter-spacing: 0.6px;
+            margin-bottom: 12px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .settings-field { margin-bottom: 12px; }
+        .settings-label {
+            display: block;
+            font-size: 11px; font-weight: 500; color: var(--text-2);
+            margin-bottom: 5px;
+        }
+        .settings-label .settings-hint {
+            font-weight: 400; color: var(--text-3); margin-left: 4px;
+        }
+        .settings-input {
+            width: 100%;
+            padding: 7px 10px;
+            background: var(--bg-raised);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            color: var(--text-1);
+            font-size: 12px;
+            font-family: inherit;
+            outline: none;
+        }
+        .settings-input:focus { border-color: var(--blue); }
+        .settings-input.secret { font-family: monospace; letter-spacing: 0.05em; }
+
+        .settings-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+        .settings-toggle-row {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 9px 0;
+            border-bottom: 1px solid var(--border);
+        }
+        .settings-toggle-row:last-child { border-bottom: none; }
+        .toggle-label { font-size: 12px; color: var(--text-1); }
+        .toggle-label small { display: block; font-size: 10px; color: var(--text-3); margin-top: 2px; }
+
+        .toggle-switch {
+            position: relative; width: 36px; height: 20px; flex-shrink: 0;
+        }
+        .toggle-switch input { opacity: 0; width: 0; height: 0; }
+        .toggle-track {
+            position: absolute; inset: 0;
+            background: var(--bg-raised); border: 1px solid var(--border-mid);
+            border-radius: 10px; cursor: pointer; transition: background 0.2s;
+        }
+        .toggle-track::after {
+            content: ''; position: absolute;
+            left: 2px; top: 2px;
+            width: 14px; height: 14px;
+            background: var(--text-3); border-radius: 50%;
+            transition: transform 0.2s, background 0.2s;
+        }
+        .toggle-switch input:checked + .toggle-track { background: var(--blue-dim); border-color: var(--blue); }
+        .toggle-switch input:checked + .toggle-track::after { transform: translateX(16px); background: var(--blue); }
+
+        .settings-footer {
+            padding: 16px 20px;
+            border-top: 1px solid var(--border);
+            display: flex; gap: 8px; flex-shrink: 0;
+        }
+        .settings-save {
+            flex: 1; padding: 9px;
+            background: var(--blue); color: #fff;
+            border: none; border-radius: 6px;
+            font-size: 12px; font-weight: 600; cursor: pointer;
+            font-family: inherit;
+        }
+        .settings-save:hover { opacity: 0.9; }
+        .settings-save:disabled { opacity: 0.5; cursor: default; }
+        .settings-notice {
+            font-size: 10px; color: var(--text-3); text-align: center; margin-top: 8px;
+        }
+        .settings-msg {
+            font-size: 11px; padding: 7px 10px; border-radius: 6px; text-align: center;
+            margin-bottom: 8px; display: none;
+        }
+        .settings-msg.ok  { background: var(--green-dim); color: var(--green); display: block; }
+        .settings-msg.err { background: var(--red-dim);   color: var(--red);   display: block; }
+
+        /* ── Cross-platform status card ── */
+        .cp-stat-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 1px;
+            background: var(--border);
+        }
+        .cp-stat-grid .op-cell { background: var(--bg-surface); }
+
+        .cp-opp-item {
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border);
+            display: grid;
+            grid-template-columns: 72px 1fr;
+            gap: 12px;
+            align-items: start;
+        }
+        .cp-opp-item:last-child { border-bottom: none; }
+        .cp-opp-item:hover { background: var(--bg-raised); }
+        @media (max-width: 1200px) {
+            .row-4 { grid-template-columns: 1fr 1fr; }
+            .stat-bar { grid-template-columns: repeat(3, 1fr); }
+        }
+        @media (max-width: 800px) {
+            .row-2, .row-3, .row-4 { grid-template-columns: 1fr; }
+            .stat-bar { grid-template-columns: repeat(2, 1fr); }
         }
     </style>
 </head>
 <body>
-    <header class="header">
-        <div class="logo">⚡ Polymarket Arbitrage</div>
-        <div class="status">
-            <div class="status-indicator">
+
+    <header class="topbar">
+        <div class="topbar-left">
+            <div class="wordmark">Arb <span>Dashboard</span></div>
+            <div class="status-pill">
                 <span class="status-dot" id="statusDot"></span>
-                <span id="statusText">Connecting...</span>
+                <span id="statusText">Connecting</span>
             </div>
-            <span class="mode-badge" id="modeBadge">DRY RUN</span>
+        </div>
+        <div class="topbar-right">
+            <span class="mode-tag dry-run" id="modeBadge">Dry Run</span>
+            <button class="settings-btn" id="settingsBtn" onclick="openSettings()">Settings</button>
         </div>
     </header>
-    
-    <main class="dashboard">
-        <!-- Metrics Row -->
-        <section class="metrics">
-            <div class="metric-card">
-                <div class="metric-label">Total PnL</div>
-                <div class="metric-value" id="totalPnl">$0.00</div>
+
+    <main class="page">
+
+        <!-- Stat bar -->
+        <div class="stat-bar">
+            <div class="stat-cell">
+                <div class="stat-label">Total P&amp;L</div>
+                <div class="stat-value" id="totalPnl">$0.00</div>
             </div>
-            <div class="metric-card">
-                <div class="metric-label">Realized PnL</div>
-                <div class="metric-value" id="realizedPnl">$0.00</div>
+            <div class="stat-cell">
+                <div class="stat-label">Realized P&amp;L</div>
+                <div class="stat-value" id="realizedPnl">$0.00</div>
             </div>
-            <div class="metric-card">
-                <div class="metric-label">Exposure</div>
-                <div class="metric-value neutral" id="exposure">$0.00</div>
+            <div class="stat-cell">
+                <div class="stat-label">Exposure</div>
+                <div class="stat-value neu" id="exposure">$0.00</div>
             </div>
-            <div class="metric-card">
-                <div class="metric-label">Open Orders</div>
-                <div class="metric-value neutral" id="openOrders">0</div>
+            <div class="stat-cell">
+                <div class="stat-label">Open Orders</div>
+                <div class="stat-value neu" id="openOrders">0</div>
             </div>
-            <div class="metric-card">
-                <div class="metric-label">Opportunities</div>
-                <div class="metric-value neutral" id="opportunityCount">0</div>
+            <div class="stat-cell">
+                <div class="stat-label">Opportunities</div>
+                <div class="stat-value neu" id="opportunityCount">0</div>
             </div>
-            <div class="metric-card">
-                <div class="metric-label">Win Rate</div>
-                <div class="metric-value" id="winRate">0%</div>
+            <div class="stat-cell">
+                <div class="stat-label">Win Rate</div>
+                <div class="stat-value" id="winRate">—</div>
             </div>
-        </section>
-        
-        <!-- Opportunities -->
-        <section class="card opportunities-card">
-            <div class="card-header">
-                <span class="card-title">Live Opportunities</span>
-                <span id="oppRefresh" style="font-size: 0.7rem; color: var(--text-secondary);"></span>
+        </div>
+
+        <!-- Row 1: Opportunities + Activity -->
+        <div class="row row-2">
+
+            <!-- Opportunities -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Opportunities</span>
+                    <span class="card-meta" id="oppRefresh"></span>
+                </div>
+                <div class="card-body scroll-body-lg" id="opportunityList">
+                    <div class="empty">Scanning markets...</div>
+                </div>
             </div>
-            <div class="card-body">
-                <div class="opportunity-list" id="opportunityList">
-                    <div class="empty-state">
-                        <div class="empty-icon">📊</div>
-                        <div>Waiting for opportunities...</div>
+
+            <!-- Activity -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Activity</span>
+                </div>
+                <div class="card-body scroll-body-lg" id="activityList">
+                    <div class="empty">No activity yet</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Row 2: Risk + Operational -->
+        <div class="row row-2">
+
+            <!-- Risk -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Risk</span>
+                </div>
+                <div class="card-body">
+                    <div class="risk-section">
+                        <div class="risk-row">
+                            <span class="label">Global Exposure</span>
+                            <span class="value" id="riskExposure">$0 / $0</span>
+                        </div>
+                        <div class="bar-track"><div class="bar-fill safe" id="exposureBar" style="width:0%"></div></div>
+                    </div>
+                    <div class="risk-section">
+                        <div class="risk-row">
+                            <span class="label">Daily P&amp;L</span>
+                            <span class="value" id="riskDailyPnl">$0 / $0</span>
+                        </div>
+                        <div class="bar-track"><div class="bar-fill safe" id="dailyPnlBar" style="width:0%"></div></div>
+                    </div>
+                    <div class="risk-section">
+                        <div class="risk-row">
+                            <span class="label">Drawdown</span>
+                            <span class="value" id="riskDrawdown">0% / 0%</span>
+                        </div>
+                        <div class="bar-track"><div class="bar-fill safe" id="drawdownBar" style="width:0%"></div></div>
+                    </div>
+                    <div id="killSwitch" style="display:none" class="kill-switch-alert">Kill Switch Active — Trading Halted</div>
+                </div>
+            </div>
+
+            <!-- Operational -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Operational</span>
+                    <span class="card-meta" id="streamStatus">Streaming</span>
+                </div>
+                <div class="card-body">
+                    <div class="op-grid">
+                        <div class="op-cell">
+                            <div class="op-value" id="totalMarkets">0</div>
+                            <div class="op-label">Markets</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value" id="marketsWithData">0</div>
+                            <div class="op-label">Order Books</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value" id="marketsWithPrices">0</div>
+                            <div class="op-label">With Prices</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value active" id="orderbookUpdates">0</div>
+                            <div class="op-label">OB Updates</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value" id="cycleTime">—</div>
+                            <div class="op-label">Cycle Time</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value" id="updatesPerMin">0</div>
+                            <div class="op-label">Updates/min</div>
+                        </div>
+                    </div>
+                    <div class="uptime-row">
+                        <span class="uptime-label">Uptime</span>
+                        <span class="uptime-value" id="uptime">00:00:00</span>
                     </div>
                 </div>
             </div>
-        </section>
-        
-        <!-- Activity Feed -->
-        <section class="card activity-card">
-            <div class="card-header">
-                <span class="card-title">Activity Feed</span>
             </div>
-            <div class="card-body">
-                <div class="activity-list" id="activityList">
-                    <div class="empty-state">
-                        <div class="empty-icon">📝</div>
-                        <div>No activity yet...</div>
+        </div>
+
+        <!-- Row 3: Live feed + Timing + Markets -->
+        <div class="row row-3">
+
+            <!-- Live arb feed -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Live Arb Feed</span>
+                    <span class="card-meta" id="oppCount">0 found</span>
+                </div>
+                <div class="card-body scroll-body-lg" id="opportunitiesFeed">
+                    <div class="empty" id="noOpportunities">Scanning for arbitrage opportunities</div>
+                </div>
+            </div>
+
+            <!-- Timing -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Opportunity Timing</span>
+                    <span class="card-meta" id="timingCount">0 tracked</span>
+                </div>
+                <div class="card-body">
+                    <div class="timing-stat-grid">
+                        <div class="timing-cell">
+                            <div class="timing-value neu" id="avgDuration">—</div>
+                            <div class="timing-label">Avg</div>
+                        </div>
+                        <div class="timing-cell">
+                            <div class="timing-value neu" id="minDuration">—</div>
+                            <div class="timing-label">Min</div>
+                        </div>
+                        <div class="timing-cell">
+                            <div class="timing-value neu" id="maxDuration">—</div>
+                            <div class="timing-label">Max</div>
+                        </div>
+                        <div class="timing-cell">
+                            <div class="timing-value neu" id="activeOpps">0</div>
+                            <div class="timing-label">Active</div>
+                        </div>
+                    </div>
+                    <div class="bucket-row">
+                        <div class="bucket-cell">
+                            <div class="bucket-count fast" id="under100ms">0</div>
+                            <div class="bucket-label">&lt;100ms</div>
+                        </div>
+                        <div class="bucket-cell">
+                            <div class="bucket-count medium" id="under500ms">0</div>
+                            <div class="bucket-label">&lt;500ms</div>
+                        </div>
+                        <div class="bucket-cell">
+                            <div class="bucket-count slow" id="under1s">0</div>
+                            <div class="bucket-label">&lt;1s</div>
+                        </div>
+                        <div class="bucket-cell">
+                            <div class="bucket-count vslow" id="over1s">0</div>
+                            <div class="bucket-label">&gt;1s</div>
+                        </div>
+                    </div>
+                    <div class="scroll-body" id="recentTimings">
+                        <div class="empty" style="padding:20px">Waiting for data</div>
                     </div>
                 </div>
             </div>
-        </section>
-        
-        <!-- Portfolio -->
-        <section class="card portfolio-card">
-            <div class="card-header">
-                <span class="card-title">Positions</span>
-            </div>
-            <div class="card-body">
-                <div class="position-list" id="positionList">
-                    <div class="empty-state">
-                        <div class="empty-icon">💼</div>
-                        <div>No open positions</div>
-                    </div>
+
+            <!-- Markets -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Monitored Markets</span>
+                </div>
+                <div class="card-body scroll-body-lg" id="marketList">
+                    <div class="empty">Loading markets</div>
                 </div>
             </div>
-        </section>
-        
-        <!-- Risk -->
-        <section class="card risk-card">
-            <div class="card-header">
-                <span class="card-title">Risk Metrics</span>
-            </div>
-            <div class="card-body">
-                <div class="risk-item">
-                    <div class="risk-label">
-                        <span>Global Exposure</span>
-                        <span id="riskExposure">$0 / $5,000</span>
-                    </div>
-                    <div class="risk-bar">
-                        <div class="risk-bar-fill safe" id="exposureBar" style="width: 0%"></div>
-                    </div>
+        </div>
+
+        <!-- Row 4: Cross-Platform (Polymarket x Kalshi) -->
+        <div class="row row-2" id="cpRow">
+
+            <!-- Kalshi status + matching progress -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Cross-Platform (Kalshi)</span>
+                    <span class="card-meta" id="cpStatus">Initializing</span>
                 </div>
-                <div class="risk-item">
-                    <div class="risk-label">
-                        <span>Daily P&L</span>
-                        <span id="riskDailyPnl">$0 / -$500</span>
+                <div class="card-body">
+                    <div class="cp-stat-grid">
+                        <div class="op-cell">
+                            <div class="op-value" id="cpKalshiMarkets">0</div>
+                            <div class="op-label">Kalshi Mkts</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value" id="cpPolyMarkets">0</div>
+                            <div class="op-label">Poly Mkts</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value active" id="cpMatchedPairs">0</div>
+                            <div class="op-label">Matched Pairs</div>
+                        </div>
+                        <div class="op-cell">
+                            <div class="op-value" id="cpExecComplete">0</div>
+                            <div class="op-label">Trades Done</div>
+                        </div>
                     </div>
-                    <div class="risk-bar">
-                        <div class="risk-bar-fill safe" id="dailyPnlBar" style="width: 0%"></div>
-                    </div>
-                </div>
-                <div class="risk-item">
-                    <div class="risk-label">
-                        <span>Drawdown</span>
-                        <span id="riskDrawdown">0% / 10%</span>
-                    </div>
-                    <div class="risk-bar">
-                        <div class="risk-bar-fill safe" id="drawdownBar" style="width: 0%"></div>
-                    </div>
-                </div>
-                <div id="killSwitch" style="display: none; padding: 0.75rem; background: rgba(255,68,102,0.2); border-radius: 8px; text-align: center; color: var(--accent-red); font-weight: 600;">
-                    ⚠️ KILL SWITCH ACTIVE
-                </div>
-            </div>
-        </section>
-        
-        <!-- Operational Stats -->
-        <section class="card operational-card">
-            <div class="card-header">
-                <span class="card-title">🔄 Operational Stats</span>
-                <span id="streamStatus" style="font-size: 0.75rem; color: var(--accent-green);">● Streaming</span>
-            </div>
-            <div class="card-body">
-                <div class="op-stats-grid">
-                    <div class="op-stat">
-                        <div class="op-stat-value" id="totalMarkets">0</div>
-                        <div class="op-stat-label">Total Markets</div>
-                    </div>
-                    <div class="op-stat">
-                        <div class="op-stat-value" id="marketsWithData">0</div>
-                        <div class="op-stat-label">With Order Books</div>
-                    </div>
-                    <div class="op-stat">
-                        <div class="op-stat-value" id="marketsWithPrices">0</div>
-                        <div class="op-stat-label">With Prices</div>
-                    </div>
-                    <div class="op-stat">
-                        <div class="op-stat-value active" id="orderbookUpdates">0</div>
-                        <div class="op-stat-label">Orderbook Updates</div>
-                    </div>
-                    <div class="op-stat">
-                        <div class="op-stat-value" id="cycleTime">--</div>
-                        <div class="op-stat-label">Est. Cycle Time</div>
-                    </div>
-                    <div class="op-stat">
-                        <div class="op-stat-value" id="updatesPerMin">0</div>
-                        <div class="op-stat-label">Updates/Min</div>
-                    </div>
-                </div>
-                <div class="uptime-display">
-                    <span style="color: var(--text-secondary); font-size: 0.75rem;">UPTIME: </span>
-                    <span class="uptime-value" id="uptime">00:00:00</span>
-                </div>
-            </div>
-        </section>
-        
-        <!-- Cross-Platform Arbitrage (Polymarket + Kalshi) -->
-        <section class="card cross-platform-card" id="crossPlatformCard">
-            <div class="card-header cross-platform-header">
-                <span class="card-title">🔀 Cross-Platform Arbitrage</span>
-                <span class="cross-platform-badge" id="crossPlatformStatus">DISABLED</span>
-            </div>
-            <div class="card-body">
-                <!-- Matching Progress Bar -->
-                <div id="matchingProgressContainer" style="margin-bottom: 1rem; display: none;">
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 0.25rem;">
-                        <span style="font-size: 0.8rem; color: var(--text-muted);">🔍 Matching markets by category...</span>
-                        <span id="matchingProgressText" style="font-size: 0.8rem; color: #f7931a;">0%</span>
-                    </div>
-                    <div style="background: var(--bg-secondary); border-radius: 4px; height: 8px; overflow: hidden;">
-                        <div id="matchingProgressBar" style="background: linear-gradient(90deg, #f7931a, #ff6b35); height: 100%; width: 0%; transition: width 0.3s;"></div>
-                    </div>
-                    <div id="matchingStats" style="font-size: 0.7rem; color: var(--text-muted); margin-top: 0.25rem;">
-                        Checked: 0 / 0 comparisons | Found: 0 matches
-                    </div>
-                </div>
-                
-                <div class="platform-stats" style="grid-template-columns: repeat(4, 1fr);">
-                    <div class="platform-stat">
-                        <div class="platform-stat-value polymarket" id="polymarketMarkets">0</div>
-                        <div class="platform-stat-label">Polymarket</div>
-                        <div class="platform-stat-status" id="polymarketStatus">Loading...</div>
-                    </div>
-                    <div class="platform-stat">
-                        <div class="platform-stat-value kalshi" id="kalshiMarkets">0</div>
-                        <div class="platform-stat-label">Kalshi</div>
-                        <div class="platform-stat-status" id="kalshiStatus">Loading...</div>
-                    </div>
-                    <div class="platform-stat">
-                        <div class="platform-stat-value matched" id="matchedPairs">0</div>
-                        <div class="platform-stat-label">Matched</div>
-                        <div class="platform-stat-status" id="matchingStatus">Waiting...</div>
-                    </div>
-                    <div class="platform-stat">
-                        <div class="platform-stat-value cross-opp" id="crossOpportunities">0</div>
-                        <div class="platform-stat-label">Arb Found</div>
-                        <div class="platform-stat-status" id="arbStatus">Scanning...</div>
+                    <div class="progress-wrap" id="cpProgressWrap">
+                        <div class="progress-header">
+                            <span>Matching markets</span>
+                            <span id="cpProgressPct">0%</span>
+                        </div>
+                        <div class="progress-track">
+                            <div class="progress-fill" id="cpProgressBar" style="width:0%"></div>
+                        </div>
+                        <div class="progress-detail" id="cpProgressDetail"></div>
                     </div>
                 </div>
             </div>
-        </section>
-        
-        <!-- 🔥 LIVE OPPORTUNITIES FEED -->
-        <section class="card opportunities-feed">
-            <div class="card-header">
-                <span class="card-title">🔥 Live Arbitrage Opportunities</span>
-                <div style="display: flex; align-items: center; gap: 1rem;">
-                    <span class="opp-status">
-                        <span class="opp-status-dot"></span>
-                        Scanning
-                    </span>
-                    <span id="oppCount" style="font-size: 0.75rem; color: var(--accent-green); font-weight: 600;">0 found</span>
+
+            <!-- Cross-platform opportunities feed -->
+            <div class="card">
+                <div class="card-head">
+                    <span class="card-title">Cross-Platform Opportunities</span>
+                    <span class="card-meta" id="cpOppCount">0 found</span>
+                </div>
+                <div class="card-body scroll-body-lg" id="cpOppFeed">
+                    <div class="empty">Waiting for matched pairs</div>
                 </div>
             </div>
-            <div class="card-body" id="opportunitiesFeed">
-                <div class="no-opportunities" id="noOpportunities">
-                    <div style="font-size: 2.5rem; margin-bottom: 1rem;">🔍</div>
-                    <div style="font-size: 1rem; font-weight: 600; margin-bottom: 0.5rem;">Scanning for arbitrage...</div>
-                    <div style="font-size: 0.8rem;">Checking Polymarket, Kalshi, and cross-platform opportunities</div>
-                </div>
-                <!-- Opportunities will be inserted here dynamically -->
-            </div>
-        </section>
-        
-        <!-- Opportunity Timing -->
-        <section class="card timing-card">
-            <div class="card-header">
-                <span class="card-title">⏱️ Opportunity Timing</span>
-                <span id="timingCount" style="font-size: 0.75rem; color: var(--text-secondary);">0 tracked</span>
-            </div>
-            <div class="card-body">
-                <div class="timing-stats">
-                    <div class="timing-stat">
-                        <div class="timing-stat-value" id="avgDuration">--</div>
-                        <div class="timing-stat-label">Avg Duration</div>
-                    </div>
-                    <div class="timing-stat">
-                        <div class="timing-stat-value" id="minDuration">--</div>
-                        <div class="timing-stat-label">Min Duration</div>
-                    </div>
-                    <div class="timing-stat">
-                        <div class="timing-stat-value" id="maxDuration">--</div>
-                        <div class="timing-stat-label">Max Duration</div>
-                    </div>
-                    <div class="timing-stat">
-                        <div class="timing-stat-value" id="activeOpps">0</div>
-                        <div class="timing-stat-label">Active Now</div>
-                    </div>
-                </div>
-                <div class="timing-buckets">
-                    <div class="timing-bucket fast">
-                        <span class="timing-bucket-count" id="under100ms">0</span>
-                        <div>&lt;100ms</div>
-                    </div>
-                    <div class="timing-bucket medium">
-                        <span class="timing-bucket-count" id="under500ms">0</span>
-                        <div>&lt;500ms</div>
-                    </div>
-                    <div class="timing-bucket slow">
-                        <span class="timing-bucket-count" id="under1s">0</span>
-                        <div>&lt;1s</div>
-                    </div>
-                    <div class="timing-bucket very-slow">
-                        <span class="timing-bucket-count" id="over1s">0</span>
-                        <div>&gt;1s</div>
-                    </div>
-                </div>
-                <div class="timing-recent" id="recentTimings">
-                    <div style="text-align: center; color: var(--text-secondary); padding: 1rem;">
-                        Waiting for opportunity data...
-                    </div>
-                </div>
-            </div>
-        </section>
-        
-        <!-- Markets -->
-        <section class="card markets-card">
-            <div class="card-header">
-                <span class="card-title">Monitored Markets</span>
-            </div>
-            <div class="card-body">
-                <div id="marketList">
-                    <div class="empty-state">
-                        <div class="empty-icon">📈</div>
-                        <div>Loading markets...</div>
-                    </div>
-                </div>
-            </div>
-        </section>
+        </div>
+
+
     </main>
-    
-    <div class="connection-status" id="connectionStatus">
-        Connecting...
+
+    <!-- Settings overlay & drawer -->
+    <div class="settings-overlay" id="settingsOverlay" onclick="closeSettings()"></div>
+    <div class="settings-drawer" id="settingsDrawer">
+        <div class="settings-header">
+            <span class="settings-title">Settings</span>
+            <button class="settings-close" onclick="closeSettings()">&#x2715;</button>
+        </div>
+        <div class="settings-body">
+
+            <div class="settings-section">
+                <div class="settings-section-title">Mode</div>
+                <div class="settings-toggle-row">
+                    <div class="toggle-label">
+                        Dry Run
+                        <small>No real orders placed</small>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="cfg-dry-run">
+                        <span class="toggle-track"></span>
+                    </label>
+                </div>
+                <div class="settings-toggle-row">
+                    <div class="toggle-label">
+                        Simulation data
+                        <small>Use fake prices instead of live order books</small>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="cfg-simulation">
+                        <span class="toggle-track"></span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="settings-section">
+                <div class="settings-section-title">Budget</div>
+                <div class="settings-row">
+                    <div class="settings-field">
+                        <label class="settings-label">Daily Loss Limit <span class="settings-hint">$</span></label>
+                        <input class="settings-input" type="number" id="cfg-max-daily-loss" min="0" step="1">
+                    </div>
+                    <div class="settings-field">
+                        <label class="settings-label">Max Exposure <span class="settings-hint">$</span></label>
+                        <input class="settings-input" type="number" id="cfg-max-exposure" min="0" step="10">
+                    </div>
+                </div>
+                <div class="settings-row">
+                    <div class="settings-field">
+                        <label class="settings-label">Per-Market Limit <span class="settings-hint">$</span></label>
+                        <input class="settings-input" type="number" id="cfg-max-position" min="0" step="1">
+                    </div>
+                    <div class="settings-field">
+                        <label class="settings-label">Starting Balance <span class="settings-hint">dry run $</span></label>
+                        <input class="settings-input" type="number" id="cfg-initial-balance" min="0" step="100">
+                    </div>
+                </div>
+            </div>
+
+            <div class="settings-section">
+                <div class="settings-section-title">Trading</div>
+                <div class="settings-row">
+                    <div class="settings-field">
+                        <label class="settings-label">Min Edge <span class="settings-hint">%</span></label>
+                        <input class="settings-input" type="number" id="cfg-min-edge" min="0" max="100" step="0.1">
+                    </div>
+                    <div class="settings-field">
+                        <label class="settings-label">Order Size <span class="settings-hint">default $</span></label>
+                        <input class="settings-input" type="number" id="cfg-order-size" min="0" step="1">
+                    </div>
+                </div>
+                <div class="settings-row">
+                    <div class="settings-field">
+                        <label class="settings-label">Min Order <span class="settings-hint">$</span></label>
+                        <input class="settings-input" type="number" id="cfg-min-order" min="0" step="1">
+                    </div>
+                    <div class="settings-field">
+                        <label class="settings-label">Max Order <span class="settings-hint">$</span></label>
+                        <input class="settings-input" type="number" id="cfg-max-order" min="0" step="1">
+                    </div>
+                </div>
+                <div class="settings-row">
+                    <div class="settings-field">
+                        <label class="settings-label">Min Hours to Resolve</label>
+                        <input class="settings-input" type="number" id="cfg-min-hours" min="0" step="1">
+                    </div>
+                    <div class="settings-field">
+                        <label class="settings-label">Max Days to Resolve</label>
+                        <input class="settings-input" type="number" id="cfg-max-days" min="0" step="1">
+                    </div>
+                </div>
+            </div>
+
+            <div class="settings-section">
+                <div class="settings-section-title">API Credentials</div>
+                <div class="settings-field">
+                    <label class="settings-label">API Key</label>
+                    <input class="settings-input secret" type="password" id="cfg-api-key" placeholder="From Polymarket dashboard" autocomplete="off">
+                </div>
+                <div class="settings-field">
+                    <label class="settings-label">API Secret</label>
+                    <input class="settings-input secret" type="password" id="cfg-api-secret" autocomplete="off">
+                </div>
+                <div class="settings-field">
+                    <label class="settings-label">Passphrase</label>
+                    <input class="settings-input secret" type="password" id="cfg-passphrase" autocomplete="off">
+                </div>
+                <div class="settings-field">
+                    <label class="settings-label">Wallet Private Key <span class="settings-hint">Ethereum/Polygon</span></label>
+                    <input class="settings-input secret" type="password" id="cfg-private-key" placeholder="0x..." autocomplete="off">
+                </div>
+                <div style="font-size:10px; color:var(--text-3); margin-top:4px">
+                    Credentials are saved locally to config.yaml only.
+                </div>
+            </div>
+
+
+            <div class="settings-section">
+                <div class="settings-section-title">Kalshi API Credentials</div>
+                <div class="settings-field">
+                    <label class="settings-label">Kalshi API Key</label>
+                    <input class="settings-input secret" type="password" id="cfg-kalshi-key" placeholder="From Kalshi dashboard > API Keys" autocomplete="off">
+                </div>
+                <div class="settings-field">
+                    <label class="settings-label">Kalshi Private Key <span class="settings-hint">PEM format</span></label>
+                    <textarea class="settings-input secret" id="cfg-kalshi-privkey" rows="4" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;...&#10;-----END RSA PRIVATE KEY-----" autocomplete="off" style="resize:vertical; font-size:10px; font-family:monospace"></textarea>
+                </div>
+                <div class="settings-toggle-row">
+                    <div class="toggle-label">
+                        Cross-Platform Arb
+                        <small>Scan Polymarket + Kalshi for price differences</small>
+                    </div>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="cfg-cross-platform">
+                        <span class="toggle-track"></span>
+                    </label>
+                </div>
+                <div style="font-size:10px; color:var(--text-3); margin-top:4px">
+                    Keys are saved locally to config.yaml only. Never transmitted.
+                </div>
+            </div>
+
+        </div>
+        <div class="settings-footer">
+            <div style="flex:1">
+                <div class="settings-msg" id="settingsMsg"></div>
+                <button class="settings-save" id="settingsSaveBtn" onclick="saveSettings()">Save &amp; Apply</button>
+                <div class="settings-notice">Restart the bot for changes to take effect.</div>
+            </div>
+        </div>
     </div>
+
+
+    <div class="conn-badge" id="connectionStatus">Connecting</div>
     
     <script>
         let ws = null;
         let state = {};
         let reconnectAttempts = 0;
-        
+
         function connect() {
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
-            
+
             ws.onopen = () => {
-                console.log('WebSocket connected');
-                document.getElementById('connectionStatus').textContent = '🟢 Connected';
-                document.getElementById('connectionStatus').className = 'connection-status connected';
+                const badge = document.getElementById('connectionStatus');
+                badge.textContent = 'Connected';
+                badge.className = 'conn-badge connected';
                 reconnectAttempts = 0;
             };
-            
+
             ws.onclose = () => {
-                console.log('WebSocket disconnected');
-                document.getElementById('connectionStatus').textContent = '🔴 Disconnected';
-                document.getElementById('connectionStatus').className = 'connection-status disconnected';
+                const badge = document.getElementById('connectionStatus');
+                badge.textContent = 'Disconnected';
+                badge.className = 'conn-badge disconnected';
                 setTimeout(reconnect, Math.min(1000 * Math.pow(2, reconnectAttempts), 30000));
                 reconnectAttempts++;
             };
-            
-            ws.onerror = (error) => {
-                console.error('WebSocket error:', error);
-            };
-            
+
+            ws.onerror = (error) => { console.error('WebSocket error:', error); };
+
             ws.onmessage = (event) => {
                 const msg = JSON.parse(event.data);
-                
                 if (msg.type === 'initial' || msg.type === 'update') {
                     state = msg.data || msg;
                     updateDashboard();
@@ -1645,14 +1277,13 @@ def get_embedded_html() -> str:
                 }
             };
         }
-        
+
         function reconnect() {
             if (ws && ws.readyState === WebSocket.OPEN) return;
             connect();
         }
-        
+
         function updateDashboard() {
-            // Status
             const statusDot = document.getElementById('statusDot');
             const statusText = document.getElementById('statusText');
             if (state.is_running) {
@@ -1662,753 +1293,610 @@ def get_embedded_html() -> str:
                 statusDot.className = 'status-dot stopped';
                 statusText.textContent = 'Stopped';
             }
-            
-            // Mode
+
             const modeBadge = document.getElementById('modeBadge');
             if (state.mode === 'live') {
-                modeBadge.className = 'mode-badge live';
-                modeBadge.textContent = 'LIVE';
+                modeBadge.className = 'mode-tag live';
+                modeBadge.textContent = 'Live';
             } else {
-                modeBadge.className = 'mode-badge dry-run';
-                modeBadge.textContent = 'DRY RUN';
+                modeBadge.className = 'mode-tag dry-run';
+                modeBadge.textContent = 'Dry Run';
             }
-            
-            // Metrics
+
             updateMetrics();
-            
-            // Opportunities
             updateOpportunities();
-            
-            // Activity
             updateActivity();
-            
-            // Risk
             updateRisk();
-            
-            // Timing
             updateTiming();
-            
-            // Operational
             updateOperational();
-            
-            // Cross-Platform
-            updateCrossPlatform();
-            
-            // Markets
             updateMarkets();
+            updateCrossPlatform();
         }
-        
+
         function updateMetrics() {
             const portfolio = state.portfolio || {};
             const pnl = portfolio.pnl || {};
-            const stats = state.stats || {};
-            
+
             const totalPnl = pnl.total_pnl || 0;
             const realizedPnl = pnl.realized_pnl || 0;
             const exposure = portfolio.total_exposure || 0;
             const winRate = (portfolio.win_rate || 0) * 100;
-            
-            document.getElementById('totalPnl').textContent = formatCurrency(totalPnl);
-            document.getElementById('totalPnl').className = `metric-value ${totalPnl >= 0 ? 'positive' : 'negative'}`;
-            
-            document.getElementById('realizedPnl').textContent = formatCurrency(realizedPnl);
-            document.getElementById('realizedPnl').className = `metric-value ${realizedPnl >= 0 ? 'positive' : 'negative'}`;
-            
+
+            const totalEl = document.getElementById('totalPnl');
+            totalEl.textContent = formatCurrency(totalPnl);
+            totalEl.className = 'stat-value ' + (totalPnl >= 0 ? 'pos' : 'neg');
+
+            const realizedEl = document.getElementById('realizedPnl');
+            realizedEl.textContent = formatCurrency(realizedPnl);
+            realizedEl.className = 'stat-value ' + (realizedPnl >= 0 ? 'pos' : 'neg');
+
             document.getElementById('exposure').textContent = formatCurrency(exposure);
             document.getElementById('openOrders').textContent = (state.orders || []).length;
             document.getElementById('opportunityCount').textContent = (state.opportunities || []).length;
-            document.getElementById('winRate').textContent = `${winRate.toFixed(1)}%`;
-            document.getElementById('winRate').className = `metric-value ${winRate >= 50 ? 'positive' : winRate > 0 ? 'neutral' : 'negative'}`;
+
+            const winEl = document.getElementById('winRate');
+            winEl.textContent = winRate > 0 ? `${winRate.toFixed(1)}%` : '\u2014';
+            winEl.className = 'stat-value ' + (winRate >= 50 ? 'pos' : winRate > 0 ? 'neu' : '');
         }
-        
+
+        function oppTypeClass(type) {
+            if (!type) return 'tag-neutral';
+            if (type.includes('bundle') && type.includes('long'))  return 'tag-long';
+            if (type.includes('bundle') && type.includes('short')) return 'tag-short';
+            if (type.includes('mm'))    return 'tag-mm';
+            if (type.includes('cross')) return 'tag-cross';
+            return 'tag-neutral';
+        }
+
         function updateOpportunities() {
             const list = document.getElementById('opportunityList');
             const opportunities = state.opportunities || [];
-            
+
             if (opportunities.length === 0) {
-                list.innerHTML = '<div class="empty-state"><div class="empty-icon">📊</div><div>Waiting for opportunities...</div></div>';
+                list.innerHTML = '<div class="empty">Waiting for opportunities</div>';
                 return;
             }
-            
-            const recent = opportunities.slice(-20).reverse();
-            list.innerHTML = recent.map(opp => {
-                const typeClass = opp.type?.includes('bundle') ? 
-                    (opp.type.includes('long') ? 'bundle-long' : 'bundle-short') : 'mm';
-                const typeLabel = opp.type?.replace('_', ' ').toUpperCase() || 'UNKNOWN';
-                
-                return `
-                    <div class="opportunity-item">
-                        <span class="opportunity-type ${typeClass}">${typeLabel}</span>
-                        <div class="opportunity-details">
-                            <div class="opportunity-market">${opp.market_id || 'Unknown'}</div>
-                            <span class="opportunity-edge">Edge: ${((opp.edge || 0) * 100).toFixed(2)}%</span>
-                        </div>
-                        <span class="opportunity-time">${formatTime(opp.timestamp)}</span>
-                    </div>
-                `;
+
+            list.innerHTML = opportunities.slice(-20).reverse().map(opp => {
+                const typeClass = oppTypeClass(opp.type);
+                const typeLabel = (opp.type || 'UNKNOWN').replace(/_/g, ' ').toUpperCase();
+                const edgePct = ((opp.edge || 0) * 100).toFixed(2);
+                return `<div class="trow opp-row">
+                    <span class="tag ${typeClass}">${typeLabel}</span>
+                    <span class="truncate text-dim">${opp.market_id || 'Unknown market'}</span>
+                    <span class="text-green text-bold">+${edgePct}%</span>
+                    <span class="text-muted">${formatTime(opp.timestamp)}</span>
+                </div>`;
             }).join('');
-            
-            document.getElementById('oppRefresh').textContent = `Last: ${formatTime(state.last_update)}`;
+
+            document.getElementById('oppRefresh').textContent = `Updated ${formatTime(state.last_update)}`;
         }
-        
+
         function updateActivity() {
             const list = document.getElementById('activityList');
-            const signals = state.signals || [];
-            const trades = state.trades || [];
-            
-            // Combine and sort by timestamp
             const activities = [
-                ...signals.map(s => ({...s, activityType: 'signal'})),
-                ...trades.map(t => ({...t, activityType: 'trade'}))
+                ...(state.signals || []).map(s => ({...s, activityType: 'signal'})),
+                ...(state.trades  || []).map(t => ({...t, activityType: 'trade'}))
             ].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 30);
-            
+
             if (activities.length === 0) {
-                list.innerHTML = '<div class="empty-state"><div class="empty-icon">📝</div><div>No activity yet...</div></div>';
+                list.innerHTML = '<div class="empty">No activity yet</div>';
                 return;
             }
-            
+
             list.innerHTML = activities.map(act => {
-                let icon = '📋';
-                let iconClass = 'signal';
-                let message = '';
-                
-                if (act.activityType === 'trade') {
-                    icon = '✓';
-                    iconClass = 'fill';
-                    message = `${act.side} ${(act.size || 0).toFixed(2)} @ ${(act.price || 0).toFixed(4)}`;
-                } else {
-                    icon = '→';
-                    iconClass = 'signal';
-                    message = `${act.action || 'Signal'}: ${act.market_id || ''}`;
-                }
-                
-                return `
-                    <div class="activity-item">
-                        <div class="activity-icon ${iconClass}">${icon}</div>
-                        <div class="activity-content">
-                            <div class="activity-message">${message}</div>
-                            <div class="activity-time">${formatTime(act.timestamp)}</div>
-                        </div>
+                const isTrade = act.activityType === 'trade';
+                const dotClass = isTrade ? 'fill' : 'signal';
+                const message = isTrade
+                    ? `${act.side} ${(act.size || 0).toFixed(2)} @ ${(act.price || 0).toFixed(4)}`
+                    : `${act.action || 'Signal'}: ${act.market_id || ''}`;
+                return `<div class="trow activity-row">
+                    <span class="act-dot ${dotClass}"></span>
+                    <div>
+                        <div>${message}</div>
+                        <div class="text-muted">${formatTime(act.timestamp)}</div>
                     </div>
-                `;
+                    <span class="text-muted">${isTrade ? 'Trade' : 'Signal'}</span>
+                </div>`;
             }).join('');
         }
-        
+
         function updateRisk() {
             const risk = state.risk || {};
-            
+
             const exposure = risk.global_exposure || 0;
             const maxExposure = risk.max_global_exposure || 5000;
             const exposurePct = (exposure / maxExposure) * 100;
-            
             document.getElementById('riskExposure').textContent = `$${exposure.toFixed(0)} / $${maxExposure.toLocaleString()}`;
             document.getElementById('exposureBar').style.width = `${Math.min(exposurePct, 100)}%`;
-            document.getElementById('exposureBar').className = `risk-bar-fill ${exposurePct < 60 ? 'safe' : exposurePct < 80 ? 'warning' : 'danger'}`;
-            
+            document.getElementById('exposureBar').className = `bar-fill ${exposurePct < 60 ? 'safe' : exposurePct < 80 ? 'warning' : 'danger'}`;
+
             const dailyPnl = risk.daily_pnl || 0;
             const maxLoss = risk.max_daily_loss || 500;
             const dailyPnlPct = Math.abs(Math.min(dailyPnl, 0)) / maxLoss * 100;
-            
             document.getElementById('riskDailyPnl').textContent = `$${dailyPnl.toFixed(2)} / -$${maxLoss}`;
             document.getElementById('dailyPnlBar').style.width = `${Math.min(dailyPnlPct, 100)}%`;
-            document.getElementById('dailyPnlBar').className = `risk-bar-fill ${dailyPnlPct < 50 ? 'safe' : dailyPnlPct < 80 ? 'warning' : 'danger'}`;
-            
-            const drawdown = (risk.current_drawdown_pct || 0);
-            const maxDrawdown = (risk.max_drawdown_pct || 10);
+            document.getElementById('dailyPnlBar').className = `bar-fill ${dailyPnlPct < 50 ? 'safe' : dailyPnlPct < 80 ? 'warning' : 'danger'}`;
+
+            const drawdown = risk.current_drawdown_pct || 0;
+            const maxDrawdown = risk.max_drawdown_pct || 10;
             const drawdownPct = (drawdown / maxDrawdown) * 100;
-            
             document.getElementById('riskDrawdown').textContent = `${drawdown.toFixed(1)}% / ${maxDrawdown}%`;
             document.getElementById('drawdownBar').style.width = `${Math.min(drawdownPct, 100)}%`;
-            document.getElementById('drawdownBar').className = `risk-bar-fill ${drawdownPct < 50 ? 'safe' : drawdownPct < 80 ? 'warning' : 'danger'}`;
-            
+            document.getElementById('drawdownBar').className = `bar-fill ${drawdownPct < 50 ? 'safe' : drawdownPct < 80 ? 'warning' : 'danger'}`;
+
             document.getElementById('killSwitch').style.display = risk.kill_switch_triggered ? 'block' : 'none';
         }
-        
+
         function updateTiming() {
             const timing = state.timing || {};
-            
-            // Update count
             document.getElementById('timingCount').textContent = `${timing.total_tracked || 0} tracked`;
-            
-            // Update main stats
-            const avgDuration = timing.avg_duration_ms;
-            if (avgDuration !== undefined && avgDuration !== null) {
-                document.getElementById('avgDuration').textContent = formatDuration(avgDuration);
-                document.getElementById('avgDuration').className = `timing-stat-value ${getDurationClass(avgDuration)}`;
+
+            const avg = timing.avg_duration_ms;
+            if (avg != null) {
+                const el = document.getElementById('avgDuration');
+                el.textContent = formatDuration(avg);
+                el.className = `timing-value ${getDurationClass(avg)}`;
             }
-            
-            const minDuration = timing.min_duration_ms;
-            if (minDuration !== undefined && minDuration !== null) {
-                document.getElementById('minDuration').textContent = formatDuration(minDuration);
-                document.getElementById('minDuration').className = `timing-stat-value ${getDurationClass(minDuration)}`;
+            const min = timing.min_duration_ms;
+            if (min != null) {
+                const el = document.getElementById('minDuration');
+                el.textContent = formatDuration(min);
+                el.className = `timing-value ${getDurationClass(min)}`;
             }
-            
-            const maxDuration = timing.max_duration_ms;
-            if (maxDuration !== undefined && maxDuration !== null) {
-                document.getElementById('maxDuration').textContent = formatDuration(maxDuration);
-                document.getElementById('maxDuration').className = `timing-stat-value ${getDurationClass(maxDuration)}`;
+            const max = timing.max_duration_ms;
+            if (max != null) {
+                const el = document.getElementById('maxDuration');
+                el.textContent = formatDuration(max);
+                el.className = `timing-value ${getDurationClass(max)}`;
             }
-            
-            document.getElementById('activeOpps').textContent = timing.active_opportunities || 0;
-            
-            // Update buckets
-            document.getElementById('under100ms').textContent = timing.under_100ms || 0;
-            document.getElementById('under500ms').textContent = timing.under_500ms || 0;
-            document.getElementById('under1s').textContent = timing.under_1s || 0;
-            document.getElementById('over1s').textContent = timing.over_1s || 0;
-            
-            // Update recent timings
+
+            document.getElementById('activeOpps').textContent  = timing.active_opportunities || 0;
+            document.getElementById('under100ms').textContent  = timing.under_100ms || 0;
+            document.getElementById('under500ms').textContent  = timing.under_500ms || 0;
+            document.getElementById('under1s').textContent     = timing.under_1s    || 0;
+            document.getElementById('over1s').textContent      = timing.over_1s     || 0;
+
             const recentList = document.getElementById('recentTimings');
             const recent = timing.recent_durations || [];
-            
             if (recent.length === 0) {
-                recentList.innerHTML = '<div style="text-align: center; color: var(--text-secondary); padding: 1rem;">Waiting for opportunity data...</div>';
+                recentList.innerHTML = '<div class="empty" style="padding:20px">Waiting for data</div>';
                 return;
             }
-            
             recentList.innerHTML = recent.slice().reverse().map(item => {
-                const durationClass = getDurationClass(item.duration_ms);
-                const typeLabel = item.type?.replace('_', ' ') || 'unknown';
-                const executedBadge = item.executed ? '<span style="color: var(--accent-green);">✓</span>' : '';
-                
-                return `
-                    <div class="timing-recent-item">
-                        <span>${typeLabel} ${executedBadge}</span>
-                        <span class="timing-duration ${durationClass}">${formatDuration(item.duration_ms)}</span>
-                    </div>
-                `;
+                const typeLabel = (item.type || 'unknown').replace(/_/g, ' ');
+                return `<div class="trow timing-row">
+                    <span class="text-dim">${typeLabel}</span>
+                    <span class="timing-value ${getDurationClass(item.duration_ms)}">${formatDuration(item.duration_ms)}</span>
+                    <span class="text-muted">${item.executed ? 'Executed' : ''}</span>
+                </div>`;
             }).join('');
         }
-        
+
         function formatDuration(ms) {
-            if (ms === undefined || ms === null) return '--';
+            if (ms == null) return '--';
             if (ms < 1000) return `${Math.round(ms)}ms`;
             return `${(ms / 1000).toFixed(1)}s`;
         }
-        
+
         function getDurationClass(ms) {
-            if (ms < 200) return 'fast';
+            if (ms < 200)  return 'fast';
             if (ms < 1000) return 'medium';
             return 'slow';
         }
-        
+
         let lastUpdateCount = 0;
         let lastUpdateTime = Date.now();
-        
+
         function updateOperational() {
             const op = state.operational || {};
-            const cp = state.cross_platform || {};
-            
-            // Show combined market count (Polymarket + Kalshi)
-            const polyCount = cp.polymarket_markets || 0;
-            const kalshiCount = cp.kalshi_markets || 0;
-            const totalCombined = polyCount + kalshiCount;
-            
-            // Update stats - show combined if cross-platform is enabled
-            const totalEl = document.getElementById('totalMarkets');
-            if (cp.enabled && totalCombined > 0) {
-                totalEl.innerHTML = `<span style="color: #8b5cf6;">${polyCount.toLocaleString()}</span> + <span style="color: #f7931a;">${kalshiCount.toLocaleString()}</span>`;
-            } else {
-                totalEl.textContent = op.total_markets || 0;
-            }
-            document.getElementById('marketsWithData').textContent = op.markets_with_orderbooks || 0;
-            document.getElementById('marketsWithPrices').textContent = op.markets_with_prices || 0;
-            document.getElementById('orderbookUpdates').textContent = formatNumber(op.orderbook_updates || 0);
-            
-            // Calculate updates per minute
+
+
+document.getElementById('totalMarkets').textContent = op.total_markets || 0;
+
+            document.getElementById('marketsWithData').textContent  = op.markets_with_orderbooks || 0;
+            document.getElementById('marketsWithPrices').textContent = op.markets_with_prices   || 0;
+            document.getElementById('orderbookUpdates').textContent  = formatNumber(op.orderbook_updates || 0);
+
             const now = Date.now();
-            const timeDiff = (now - lastUpdateTime) / 1000; // seconds
+            const timeDiff = (now - lastUpdateTime) / 1000;
             const updateDiff = (op.orderbook_updates || 0) - lastUpdateCount;
-            
             if (timeDiff > 0 && lastUpdateCount > 0) {
-                const updatesPerMin = Math.round((updateDiff / timeDiff) * 60);
-                document.getElementById('updatesPerMin').textContent = updatesPerMin;
+                document.getElementById('updatesPerMin').textContent = Math.round((updateDiff / timeDiff) * 60);
             }
-            
             lastUpdateCount = op.orderbook_updates || 0;
             lastUpdateTime = now;
-            
-            // Estimate cycle time (time to check all markets)
-            const totalMarkets = op.total_markets || 1;
+
             const updatesPerSec = (op.orderbook_updates || 0) / Math.max(state.uptime_seconds || 1, 1);
             if (updatesPerSec > 0) {
-                const cycleSeconds = totalMarkets / updatesPerSec;
-                document.getElementById('cycleTime').textContent = formatCycleTime(cycleSeconds);
+                document.getElementById('cycleTime').textContent = formatCycleTime((op.total_markets || 1) / updatesPerSec);
             }
-            
-            // Stream status
+
             const statusEl = document.getElementById('streamStatus');
             if (op.is_streaming) {
-                statusEl.textContent = '● Streaming';
-                statusEl.style.color = 'var(--accent-green)';
+                statusEl.textContent = 'Streaming';
+                statusEl.style.color = 'var(--green)';
             } else {
-                statusEl.textContent = '○ Stopped';
-                statusEl.style.color = 'var(--accent-red)';
+                statusEl.textContent = 'Stopped';
+                statusEl.style.color = 'var(--red)';
             }
-            
-            // Uptime
+
             if (state.uptime_seconds) {
                 document.getElementById('uptime').textContent = formatUptime(state.uptime_seconds);
             }
         }
-        
+
         function formatNumber(num) {
             if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
-            if (num >= 1000) return (num / 1000).toFixed(1) + 'K';
+            if (num >= 1000)    return (num / 1000).toFixed(1) + 'K';
             return num.toString();
         }
-        
+
         function formatCycleTime(seconds) {
-            if (seconds < 60) return Math.round(seconds) + 's';
+            if (seconds < 60)   return Math.round(seconds) + 's';
             if (seconds < 3600) return Math.round(seconds / 60) + 'm';
             return (seconds / 3600).toFixed(1) + 'h';
         }
-        
+
         function formatUptime(seconds) {
-            const hrs = Math.floor(seconds / 3600);
-            const mins = Math.floor((seconds % 3600) / 60);
-            const secs = Math.floor(seconds % 60);
-            return `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+            const h = Math.floor(seconds / 3600);
+            const m = Math.floor((seconds % 3600) / 60);
+            const s = Math.floor(seconds % 60);
+            return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
         }
-        
-        function updateCrossPlatform() {
-            const cp = state.cross_platform || {};
-            
-            // Update status badge
-            const statusEl = document.getElementById('crossPlatformStatus');
-            if (cp.enabled) {
-                statusEl.textContent = 'ACTIVE';
-                statusEl.style.background = 'linear-gradient(135deg, #00ff88, #00cc66)';
-            } else {
-                statusEl.textContent = 'DISABLED';
-                statusEl.style.background = 'linear-gradient(135deg, #666, #444)';
-            }
-            
-            // Update stats
-            const polyCount = cp.polymarket_markets || 0;
-            const kalshiCount = cp.kalshi_markets || 0;
-            const matchedCount = cp.matched_pairs || 0;
-            const kalshiObs = cp.kalshi_orderbooks || 0;
-            
-            document.getElementById('polymarketMarkets').textContent = polyCount.toLocaleString();
-            document.getElementById('kalshiMarkets').textContent = kalshiCount.toLocaleString();
-            document.getElementById('matchedPairs').textContent = matchedCount;
-            document.getElementById('kalshiOrderbooks').textContent = kalshiObs;
-            
-            // Update status indicators with loading animation
-            const polyStatus = document.getElementById('polymarketStatus');
-            const kalshiStatus = document.getElementById('kalshiStatus');
-            
-            // Polymarket status
-            if (polyCount >= 5000) {
-                polyStatus.textContent = '✓ Loaded';
-                polyStatus.className = 'platform-stat-status ready';
-            } else if (polyCount > 0) {
-                polyStatus.textContent = `⏳ ${polyCount.toLocaleString()}...`;
-                polyStatus.className = 'platform-stat-status loading';
-            } else {
-                polyStatus.textContent = '⏳ Loading...';
-                polyStatus.className = 'platform-stat-status loading';
-            }
-            
-            // Kalshi status
-            if (kalshiCount >= 5000) {
-                kalshiStatus.textContent = '✓ Loaded';
-                kalshiStatus.className = 'platform-stat-status ready';
-            } else if (kalshiCount > 0) {
-                kalshiStatus.textContent = `⏳ ${kalshiCount.toLocaleString()}...`;
-                kalshiStatus.className = 'platform-stat-status loading';
-            } else {
-                kalshiStatus.textContent = '⏳ Loading...';
-                kalshiStatus.className = 'platform-stat-status loading';
-            }
-            
-            const matchStatus = document.getElementById('matchingStatus');
-            const kalshiObStatus = document.getElementById('kalshiObStatus');
-            
-            const matchingStatus = cp.matching_status || 'idle';
-            const matchingProgress = cp.matching_progress || 0;
-            const matchingChecked = cp.matching_checked || 0;
-            const matchingTotal = cp.matching_total || 0;
-            
-            // Update progress bar
-            const progressContainer = document.getElementById('matchingProgressContainer');
-            const progressBar = document.getElementById('matchingProgressBar');
-            const progressText = document.getElementById('matchingProgressText');
-            const matchingStatsEl = document.getElementById('matchingStats');
-            
-            if (matchingStatus === 'matching' || matchingStatus === 'starting') {
-                progressContainer.style.display = 'block';
-                progressBar.style.width = `${matchingProgress}%`;
-                progressText.textContent = `${matchingProgress}%`;
-                matchingStatsEl.textContent = `Checked: ${matchingChecked.toLocaleString()} / ${matchingTotal.toLocaleString()} | Found: ${matchedCount} matches`;
-                matchStatus.textContent = `🔍 ${matchingProgress}%`;
-                matchStatus.className = 'platform-stat-status scanning';
-            } else if (matchingStatus === 'complete') {
-                progressContainer.style.display = 'none';
-                matchStatus.textContent = `✓ ${matchedCount} pairs`;
-                matchStatus.className = 'platform-stat-status ready';
-            } else if (polyCount > 0 && kalshiCount > 0) {
-                progressContainer.style.display = 'none';
-                matchStatus.textContent = '⏳ Starting...';
-                matchStatus.className = 'platform-stat-status loading';
-            } else {
-                progressContainer.style.display = 'none';
-                matchStatus.textContent = 'Waiting...';
-                matchStatus.className = 'platform-stat-status';
-            }
-            
-            if (kalshiObs > 0) {
-                kalshiObStatus.textContent = `${kalshiObs} fetched`;
-                kalshiObStatus.className = 'platform-stat-status ready';
-            } else if (matchedCount > 0) {
-                kalshiObStatus.textContent = '⏳ Fetching...';
-                kalshiObStatus.className = 'platform-stat-status loading';
-            }
-            
-            const crossOpps = cp.cross_opportunities || [];
-            const matchedPairsData = cp.matched_pairs_data || [];
-            document.getElementById('crossOpportunities').textContent = crossOpps.length;
-            
-            // 🔥 Update Live Opportunities Feed
-            updateOpportunitiesFeed(state, cp, matchedPairsData);
-            
-            // Update arb status
-            const arbStatus = document.getElementById('arbStatus');
-            if (crossOpps.length > 0) {
-                arbStatus.textContent = `🎯 ${crossOpps.length} found!`;
-                arbStatus.className = 'platform-stat-status ready';
-            } else if (matchedCount > 0) {
-                arbStatus.textContent = '🔍 Scanning...';
-                arbStatus.className = 'platform-stat-status scanning';
-            } else {
-                arbStatus.textContent = 'Waiting...';
-                arbStatus.className = 'platform-stat-status';
-            }
-            
-            // Update matched pairs grid
-            const grid = document.getElementById('matchedPairsGrid');
-            if (!cp.enabled) {
-                grid.innerHTML = '<div style="text-align: center; color: var(--text-secondary); padding: 2rem; grid-column: 1 / -1;"><div style="font-size: 2rem; margin-bottom: 0.5rem;">⏸️</div><div>Cross-platform mode disabled</div></div>';
-                return;
-            }
-            
-            if (matchedPairsData.length === 0 && crossOpps.length === 0) {
-                const polyCount = cp.polymarket_markets || 0;
-                const kalshiCount = cp.kalshi_markets || 0;
-                grid.innerHTML = `<div style="text-align: center; color: var(--text-secondary); padding: 2rem; grid-column: 1 / -1;">
-                    <div style="font-size: 2rem; margin-bottom: 0.5rem;">🔍</div>
-                    <div>Scanning ${polyCount.toLocaleString()} Polymarket & ${kalshiCount.toLocaleString()} Kalshi markets...</div>
-                    <div style="font-size: 0.8rem; margin-top: 0.5rem;">Looking for matching NFL, NBA, Politics, Crypto predictions</div>
-                </div>`;
-                return;
-            }
-            
-            // Render matched pairs as cards (show opportunities first, then other pairs)
-            const allPairs = [...crossOpps.map(o => ({...o, hasArb: true})), ...matchedPairsData.slice(0, 20)];
-            
-            grid.innerHTML = allPairs.slice(0, 12).map((pair, idx) => {
-                const hasArb = pair.hasArb || false;
-                const edgePct = ((pair.edge_pct || 0) * 100);
-                const category = detectCategory(pair.poly_question || pair.market_pair || '');
-                
-                return `
-                    <div class="pair-card ${hasArb ? 'has-arb' : ''}">
-                        <div class="pair-header">
-                            <span class="pair-sport-badge">${category}</span>
-                            ${hasArb ? '<span class="pair-arb-badge">⚡ Arb Available</span>' : ''}
-                        </div>
-                        <div class="pair-title">${truncate(pair.poly_question || pair.kalshi_title || 'Market ' + (idx + 1), 60)}</div>
-                        <div class="pair-platforms">
-                            <div class="platform-box">
-                                <div class="platform-name">
-                                    <span class="dot polymarket"></span>
-                                    <span>Polymarket</span>
-                                </div>
-                                <div class="platform-prices">
-                                    <span class="yes">${formatPct(pair.poly_yes || pair.buy_price)}</span>
-                                    <span class="divider">/</span>
-                                    <span class="no">${formatPct(pair.poly_no || (1 - (pair.buy_price || 0.5)))}</span>
-                                </div>
-                            </div>
-                            <div class="platform-box">
-                                <div class="platform-name">
-                                    <span class="dot kalshi"></span>
-                                    <span>Kalshi</span>
-                                </div>
-                                <div class="platform-prices">
-                                    <span class="yes">${formatPct(pair.kalshi_yes || pair.sell_price)}</span>
-                                    <span class="divider">/</span>
-                                    <span class="no">${formatPct(pair.kalshi_no || (1 - (pair.sell_price || 0.5)))}</span>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="pair-footer">
-                            <span>Similarity: ${((pair.similarity || 0.8) * 100).toFixed(0)}%</span>
-                            <span class="pair-edge ${edgePct > 1 ? 'positive' : 'negative'}">
-                                ${hasArb ? `Edge: +${edgePct.toFixed(1)}%` : 'No arb'}
-                            </span>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-        }
-        
-        // 🔥 Live Opportunities Feed Renderer
-        function updateOpportunitiesFeed(state, cp, matchedPairs) {
-            const feed = document.getElementById('opportunitiesFeed');
-            const noOpps = document.getElementById('noOpportunities');
+
+
+        function updateOpportunitiesFeed() {
+            const feed     = document.getElementById('opportunitiesFeed');
+            const noOpps   = document.getElementById('noOpportunities');
             const oppCount = document.getElementById('oppCount');
-            
-            // Collect ALL opportunities: bundle arb, cross-platform, and potential matches
-            let allOpportunities = [];
-            
-            // 1. Add Polymarket bundle arbitrage opportunities
-            const bundleOpps = state.opportunities || [];
-            bundleOpps.forEach(opp => {
-                allOpportunities.push({
-                    type: 'polymarket',
-                    title: opp.market_question || 'Bundle Arbitrage',
-                    category: detectCategory(opp.market_question || ''),
-                    edge: opp.net_edge_pct || opp.edge_pct || 0,
-                    platform1: { name: 'Polymarket', price: opp.yes_price || 0.5, action: 'BUY YES' },
-                    platform2: { name: 'Polymarket', price: opp.no_price || 0.5, action: 'BUY NO' },
-                    marketInfo: 'Bundle: YES + NO < 100%'
-                });
-            });
-            
-            // 2. Add cross-platform opportunities
-            const crossOpps = cp.cross_opportunities || [];
-            crossOpps.forEach(opp => {
-                allOpportunities.push({
-                    type: 'cross-platform',
-                    title: opp.market_pair || opp.token || 'Cross-Platform Arb',
-                    category: detectCategory(opp.market_pair || opp.token || ''),
-                    edge: opp.edge_pct || 0,
-                    platform1: { name: opp.buy_platform || 'Polymarket', price: opp.buy_price || 0, action: 'BUY' },
-                    platform2: { name: opp.sell_platform || 'Kalshi', price: opp.sell_price || 0, action: 'SELL' },
-                    marketInfo: `${opp.buy_platform} vs ${opp.sell_platform}`
-                });
-            });
-            
-            // 3. Add matched pairs as potential opportunities (show best matches)
-            if (matchedPairs && matchedPairs.length > 0) {
-                matchedPairs.slice(0, 20).forEach(pair => {
-                    // Only show high similarity matches
-                    if ((pair.similarity || 0) >= 0.6) {
-                        allOpportunities.push({
-                            type: 'matched',
-                            title: pair.poly_question || pair.kalshi_title || 'Matched Market',
-                            category: detectCategory(pair.poly_question || pair.kalshi_title || ''),
-                            edge: 0, // No arb found yet
-                            similarity: pair.similarity || 0,
-                            platform1: { name: 'Polymarket', price: pair.poly_yes || 0, action: 'Market' },
-                            platform2: { name: 'Kalshi', price: pair.kalshi_yes || 0, action: 'Market' },
-                            marketInfo: `Match: ${((pair.similarity || 0) * 100).toFixed(0)}% similar`
-                        });
-                    }
-                });
-            }
-            
-            // Sort by edge (highest first)
-            allOpportunities.sort((a, b) => (b.edge || 0) - (a.edge || 0));
-            
-            // Update count
+
+            const allOpportunities = (state.opportunities || []).map(opp => ({
+                title: opp.market_question || 'Bundle Arbitrage',
+                category: detectCategory(opp.market_question || ''),
+                edge: opp.net_edge_pct || opp.edge_pct || 0,
+                platform1: { name: 'Polymarket', price: opp.yes_price || 0.5 },
+                platform2: { name: 'Polymarket', price: opp.no_price  || 0.5 },
+                info: 'Bundle: YES + NO < 100%'
+            })).sort((a, b) => (b.edge || 0) - (a.edge || 0));
+
             const arbCount = allOpportunities.filter(o => o.edge > 0).length;
-            oppCount.textContent = arbCount > 0 ? `${arbCount} ARB found!` : `${allOpportunities.length} matches`;
-            
-            // If no opportunities, show scanning message
+            oppCount.textContent = arbCount > 0 ? `${arbCount} arb found` : '0 found';
+
             if (allOpportunities.length === 0) {
                 noOpps.style.display = 'block';
+                feed.innerHTML = '';
                 return;
             }
-            
             noOpps.style.display = 'none';
-            
-            // Render opportunity cards
-            const cardsHTML = allOpportunities.slice(0, 15).map(opp => {
+
+            feed.innerHTML = allOpportunities.slice(0, 15).map(opp => {
+                const hasArb  = opp.edge > 0;
                 const edgePct = (opp.edge * 100).toFixed(2);
-                const hasArb = opp.edge > 0;
-                const cardClass = opp.type === 'cross-platform' ? 'cross-platform' : 
-                                  opp.type === 'polymarket' ? 'polymarket' : 'kalshi';
-                const badgeClass = getBadgeClass(opp.category);
-                
-                return `
-                    <div class="opp-card ${cardClass}">
-                        <div class="opp-header">
-                            <div class="opp-category">
-                                <span class="opp-badge ${badgeClass}">${opp.category}</span>
-                                ${opp.type === 'cross-platform' ? '<span class="opp-badge cross">CROSS</span>' : ''}
-                            </div>
-                            ${hasArb ? 
-                                `<div class="opp-edge">+${edgePct}%</div>` : 
-                                (opp.similarity ? `<div style="color: var(--text-muted); font-size: 0.8rem;">${(opp.similarity * 100).toFixed(0)}% match</div>` : '')
-                            }
-                        </div>
-                        <div class="opp-title">${truncate(opp.title, 70)}</div>
-                        <div class="opp-market-info">
-                            <span style="opacity: 0.6;">📊</span> ${opp.marketInfo}
-                            ${hasArb ? '<span style="margin-left: 0.5rem; color: var(--accent-green);">● Active</span>' : ''}
-                        </div>
-                        <div class="opp-platforms">
-                            <div class="opp-platform-row">
-                                <div class="opp-platform-name">
-                                    <span class="opp-platform-icon ${opp.platform1.name.toLowerCase().includes('poly') ? 'poly' : 'kalshi'}">
-                                        ${opp.platform1.name.charAt(0)}
-                                    </span>
-                                    ${opp.platform1.name}
-                                    ${hasArb ? '<span style="margin-left: auto; font-size: 0.65rem; color: var(--accent-green);">↗</span>' : ''}
-                                </div>
-                                <div class="opp-platform-price ${hasArb ? 'buy' : ''}">${formatPct(opp.platform1.price)}</div>
-                            </div>
-                            <div class="opp-platform-row">
-                                <div class="opp-platform-name">
-                                    <span class="opp-platform-icon ${opp.platform2.name.toLowerCase().includes('kalshi') ? 'kalshi' : 'poly'}">
-                                        ${opp.platform2.name.charAt(0)}
-                                    </span>
-                                    ${opp.platform2.name}
-                                    ${hasArb ? '<span style="margin-left: auto; font-size: 0.65rem; color: #ef4444;">↘</span>' : ''}
-                                </div>
-                                <div class="opp-platform-price ${hasArb ? 'sell' : ''}">${formatPct(opp.platform2.price)}</div>
-                            </div>
-                        </div>
+                return `<div class="opp-feed-item">
+                    <div class="opp-left">
+                        <div class="opp-edge">${hasArb ? '+' + edgePct + '%' : '\u2014'}</div>
+                        <span class="tag tag-long">BUNDLE</span>
+                        <span class="cat-tag">${opp.category}</span>
                     </div>
-                `;
+                    <div class="opp-right">
+                        <div class="opp-title">${truncate(opp.title, 70)}</div>
+                        <div class="opp-platforms">
+                            <div class="opp-platform-line">
+                                <span class="opp-platform-name">YES</span>
+                                <span class="opp-platform-price ${hasArb ? 'buy' : ''}">${formatPct(opp.platform1.price)}</span>
+                            </div>
+                            <div class="opp-platform-line">
+                                <span class="opp-platform-name">NO</span>
+                                <span class="opp-platform-price ${hasArb ? 'buy' : ''}">${formatPct(opp.platform2.price)}</span>
+                            </div>
+                        </div>
+                        <div class="opp-meta">${opp.info}</div>
+                    </div>
+                </div>`;
             }).join('');
-            
-            // Insert before the noOpportunities div
-            feed.innerHTML = cardsHTML + '<div class="no-opportunities" id="noOpportunities" style="display: none;"></div>';
         }
-        
-        function getBadgeClass(category) {
-            const cat = category.toLowerCase();
-            if (cat.includes('nfl') || cat.includes('football')) return 'nfl';
-            if (cat.includes('nba') || cat.includes('basketball')) return 'nba';
-            if (cat.includes('politic') || cat.includes('trump') || cat.includes('election')) return 'politics';
-            if (cat.includes('crypto') || cat.includes('bitcoin')) return 'crypto';
-            if (cat.includes('soccer') || cat.includes('premier') || cat.includes('league')) return 'soccer';
-            return '';
-        }
-        
+
         function detectCategory(text) {
             const t = text.toLowerCase();
-            if (t.includes('nfl') || t.includes('football') || t.includes('bears') || t.includes('chiefs') || t.includes('packers')) return 'NFL';
-            if (t.includes('nba') || t.includes('basketball') || t.includes('lakers') || t.includes('celtics')) return 'NBA';
+            if (t.includes('nfl') || t.includes('football')) return 'NFL';
+            if (t.includes('nba') || t.includes('basketball')) return 'NBA';
             if (t.includes('trump') || t.includes('biden') || t.includes('election') || t.includes('president')) return 'Politics';
             if (t.includes('bitcoin') || t.includes('btc') || t.includes('ethereum') || t.includes('crypto')) return 'Crypto';
             if (t.includes('fed') || t.includes('rate') || t.includes('inflation')) return 'Finance';
             return 'Other';
         }
-        
+
         function formatPct(val) {
-            if (val === undefined || val === null) return '??%';
+            if (val == null) return '--';
             return (val * 100).toFixed(0) + '%';
         }
-        
+
         function truncate(str, len) {
             if (!str) return '';
             return str.length > len ? str.substring(0, len) + '...' : str;
         }
-        
+
         function updateMarkets() {
-            const list = document.getElementById('marketList');
-            const markets = state.markets || {};
+            const list      = document.getElementById('marketList');
+            const markets   = state.markets || {};
             const marketIds = Object.keys(markets);
-            const cp = state.cross_platform || {};
-            
-            // Show cross-platform matched pairs if available
-            const matchedPairs = cp.matched_pairs_data || [];
-            
-            // If we have matched pairs from cross-platform, show those
-            if (matchedPairs.length > 0) {
-                list.innerHTML = matchedPairs.slice(0, 10).map((pair, idx) => {
-                    const category = detectCategory(pair.poly_question || pair.kalshi_title || '');
-                    const similarity = ((pair.similarity || 0) * 100).toFixed(0);
-                    return `
-                        <div class="market-item">
-                            <div class="market-question">
-                                <span class="opp-badge" style="font-size: 0.6rem; margin-right: 0.5rem;">${category}</span>
-                                ${truncate(pair.poly_question || pair.kalshi_title || 'Market', 50)}
-                            </div>
-                            <div class="market-prices">
-                                <span style="color: #8b5cf6; font-size: 0.7rem;">P: ${pair.poly_yes ? formatPct(pair.poly_yes) : '--'}</span>
-                                <span style="color: #f7931a; font-size: 0.7rem;">K: ${pair.kalshi_yes ? formatPct(pair.kalshi_yes) : '--'}</span>
-                                <span style="color: var(--text-muted); font-size: 0.65rem;">${similarity}% match</span>
-                            </div>
-                        </div>
-                    `;
-                }).join('');
-                return;
-            }
-            
-            // Show Polymarket markets if available
             if (marketIds.length === 0) {
-                const polyCount = cp.polymarket_markets || 0;
-                const kalshiCount = cp.kalshi_markets || 0;
-                
-                if (polyCount > 0 || kalshiCount > 0) {
-                    list.innerHTML = `
-                        <div class="empty-state">
-                            <div class="empty-icon">🔄</div>
-                            <div>Loading orderbooks...</div>
-                            <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.5rem;">
-                                ${polyCount.toLocaleString()} Polymarket + ${kalshiCount.toLocaleString()} Kalshi markets
-                            </div>
-                        </div>
-                    `;
-                } else {
-                    list.innerHTML = '<div class="empty-state"><div class="empty-icon">📈</div><div>Loading markets...</div></div>';
-                }
+                list.innerHTML = '<div class="empty">Loading markets</div>';
                 return;
             }
-            
-            list.innerHTML = marketIds.slice(0, 10).map(id => {
-                const m = markets[id];
-                const bid = m.best_bid_yes || 0;
-                const ask = m.best_ask_yes || 0;
+
+            list.innerHTML = marketIds.slice(0, 20).map(id => {
+                const m      = markets[id];
+                const bid    = m.best_bid_yes || 0;
+                const ask    = m.best_ask_yes || 0;
                 const spread = ask - bid;
-                
-                return `
-                    <div class="market-item">
-                        <span class="market-name">${m.question || id}</span>
-                        <span class="market-price">${bid.toFixed(2)}/${ask.toFixed(2)}</span>
-                        <span class="market-spread">${(spread * 100).toFixed(1)}c</span>
-                    </div>
-                `;
+                const category = detectCategory(m.question || id);
+                return `<div class="trow market-row">
+                    <span class="truncate text-dim">${truncate(m.question || id, 50)}</span>
+                    <span class="text-dim">${bid.toFixed(2)} / ${ask.toFixed(2)}</span>
+                    <span class="text-muted">${(spread * 100).toFixed(1)}c</span>
+                    <span class="cat-tag">${category}</span>
+                </div>`;
             }).join('');
         }
-        
+
+
+        function updateCrossPlatform() {
+            const cp = state.cross_platform || {};
+
+            document.getElementById('cpKalshiMarkets').textContent = formatNumber(cp.kalshi_markets || 0);
+            document.getElementById('cpPolyMarkets').textContent   = formatNumber(cp.polymarket_markets || 0);
+            document.getElementById('cpMatchedPairs').textContent  = cp.matched_pairs || 0;
+
+            // Executor stats (complete legs)
+            const exec = state.stats || {};
+            document.getElementById('cpExecComplete').textContent = exec.cp_complete || 0;
+
+            // Matching progress
+            const status = cp.matching_status || 'idle';
+            const statusEl = document.getElementById('cpStatus');
+            const pct = cp.matching_progress || 0;
+            document.getElementById('cpProgressPct').textContent = pct + '%';
+            document.getElementById('cpProgressBar').style.width = pct + '%';
+
+            if (status === 'complete') {
+                statusEl.textContent = 'Active';
+                statusEl.style.color = 'var(--green)';
+                document.getElementById('cpProgressWrap').style.display = 'none';
+            } else if (status === 'matching') {
+                statusEl.textContent = 'Matching…';
+                statusEl.style.color = 'var(--amber)';
+                document.getElementById('cpProgressWrap').style.display = 'block';
+            } else if (status === 'loading') {
+                statusEl.textContent = 'Loading markets…';
+                statusEl.style.color = 'var(--text-2)';
+                document.getElementById('cpProgressWrap').style.display = 'none';
+            } else {
+                statusEl.textContent = cp.enabled ? 'Starting…' : 'Disabled';
+                statusEl.style.color = '';
+                document.getElementById('cpProgressWrap').style.display = 'none';
+            }
+
+            if (cp.matching_checked && cp.matching_total) {
+                document.getElementById('cpProgressDetail').textContent =
+                    formatNumber(cp.matching_checked) + ' / ' + formatNumber(cp.matching_total) + ' comparisons';
+            }
+
+            // Opportunities feed
+            const feed     = document.getElementById('cpOppFeed');
+            const oppCount = document.getElementById('cpOppCount');
+            const opps     = cp.opportunities || [];
+            oppCount.textContent = opps.length > 0 ? opps.length + ' found' : '0 found';
+
+            if (opps.length === 0) {
+                const matched = cp.matched_pairs || 0;
+                feed.innerHTML = '<div class="empty">' +
+                    (matched > 0 ? 'Scanning ' + matched + ' pairs for edge…' : 'Waiting for matched pairs') +
+                    '</div>';
+                return;
+            }
+
+            feed.innerHTML = opps.map(function(opp) {
+                const edgePct    = ((opp.edge_pct || 0) * 100).toFixed(2);
+                const compToken  = (opp.token === 'YES') ? 'NO' : 'YES';
+                const compPrice  = 1 - (opp.sell_price || 0.5);
+                return '<div class="cp-opp-item">' +
+                    '<div class="opp-left">' +
+                        '<div class="opp-edge">+' + edgePct + '%</div>' +
+                        '<span class="tag tag-cross">CROSS</span>' +
+                    '</div>' +
+                    '<div class="opp-right">' +
+                        '<div class="opp-title">' + truncate(opp.market || 'Unknown', 70) + '</div>' +
+                        '<div class="opp-platforms">' +
+                            '<div class="opp-platform-line">' +
+                                '<span class="opp-platform-name">Buy ' + opp.token + ' • ' + (opp.buy_platform || '') + '</span>' +
+                                '<span class="opp-platform-price buy">' + formatPct(opp.buy_price) + '</span>' +
+                            '</div>' +
+                            '<div class="opp-platform-line">' +
+                                '<span class="opp-platform-name">Buy ' + compToken + ' • ' + (opp.sell_platform || '') + '</span>' +
+                                '<span class="opp-platform-price sell">' + formatPct(compPrice) + '</span>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="opp-meta">Size: $' + (opp.suggested_size || 0).toFixed(0) + ' · Net edge: +' + edgePct + '%</div>' +
+                    '</div>' +
+                '</div>';
+            }).join('');
+        }
+
         function formatCurrency(value) {
             const sign = value >= 0 ? '' : '-';
             return `${sign}$${Math.abs(value).toFixed(2)}`;
         }
-        
+
         function formatTime(timestamp) {
             if (!timestamp) return '';
-            const date = new Date(timestamp);
-            return date.toLocaleTimeString();
+            return new Date(timestamp).toLocaleTimeString();
         }
-        
+
         function addOpportunity(opp) {
             if (!state.opportunities) state.opportunities = [];
             state.opportunities.push(opp);
             updateOpportunities();
         }
-        
+
         function addActivity(activity) {
             if (!state.signals) state.signals = [];
             state.signals.push(activity);
             updateActivity();
         }
-        
-        // Ping to keep connection alive
+
+
+        // ── Settings drawer ──────────────────────────────────────────────
+
+        function openSettings() {
+            document.getElementById('settingsOverlay').classList.add('open');
+            document.getElementById('settingsDrawer').classList.add('open');
+            loadSettings();
+        }
+
+        function closeSettings() {
+            document.getElementById('settingsOverlay').classList.remove('open');
+            document.getElementById('settingsDrawer').classList.remove('open');
+        }
+
+        async function loadSettings() {
+            try {
+                const cfg = await fetch('/api/config').then(r => r.json());
+                const t = cfg.trading || {};
+                const r = cfg.risk    || {};
+                const m = cfg.mode    || {};
+                const a = cfg.api     || {};
+
+                setChecked('cfg-dry-run',        m.trading_mode !== 'live');
+                setChecked('cfg-simulation',      m.data_mode    === 'simulation');
+                setVal('cfg-max-daily-loss',  r.max_daily_loss);
+                setVal('cfg-max-exposure',    r.max_global_exposure);
+                setVal('cfg-max-position',    r.max_position_per_market);
+                setVal('cfg-initial-balance', m.dry_run_initial_balance);
+
+                setVal('cfg-min-edge',   (t.min_edge  || 0) * 100);
+                setVal('cfg-order-size', t.default_order_size);
+                setVal('cfg-min-order',  t.min_order_size);
+                setVal('cfg-max-order',  t.max_order_size);
+                setVal('cfg-min-hours',  t.min_hours_to_resolve);
+                setVal('cfg-max-days',   t.max_days_to_resolve);
+
+                setChecked('cfg-cross-platform', m.cross_platform_enabled);
+
+                // Show placeholder for credentials, never expose stored values
+                if (a.kalshi_api_key && !a.kalshi_api_key.startsWith('YOUR')) {
+                    document.getElementById('cfg-kalshi-key').placeholder = '(saved)';
+                }
+                if (a.kalshi_private_key && !a.kalshi_private_key.includes('YOUR_KALSHI')) {
+                    document.getElementById('cfg-kalshi-privkey').placeholder = '(saved)';
+                }
+                if (a.api_key && a.api_key !== 'YOUR_POLYMARKET_API_KEY_HERE') {
+                    document.getElementById('cfg-api-key').placeholder = '(saved)';
+                }
+                if (a.private_key && a.private_key !== 'YOUR_PRIVATE_KEY_HERE') {
+                    document.getElementById('cfg-private-key').placeholder = '(saved)';
+                }
+            } catch (e) {
+                console.error('Failed to load settings:', e);
+            }
+        }
+
+        function setVal(id, val) {
+            const el = document.getElementById(id);
+            if (el && val != null) el.value = val;
+        }
+
+        function setChecked(id, val) {
+            const el = document.getElementById(id);
+            if (el) el.checked = !!val;
+        }
+
+        async function saveSettings() {
+            const btn = document.getElementById('settingsSaveBtn');
+            const msg = document.getElementById('settingsMsg');
+            btn.disabled = true;
+            msg.className = 'settings-msg';
+
+            const minEdge = parseFloat(document.getElementById('cfg-min-edge').value || '0') / 100;
+            const isDryRun = document.getElementById('cfg-dry-run').checked;
+
+            const updates = {
+                mode: {
+                    trading_mode:          isDryRun ? 'dry_run' : 'live',
+                    data_mode:             document.getElementById('cfg-simulation').checked ? 'simulation' : 'real',
+                    dry_run_initial_balance: parseFloat(document.getElementById('cfg-initial-balance').value || '0'),
+                },
+                risk: {
+                    max_daily_loss:         parseFloat(document.getElementById('cfg-max-daily-loss').value || '0'),
+                    max_global_exposure:    parseFloat(document.getElementById('cfg-max-exposure').value || '0'),
+                    max_position_per_market: parseFloat(document.getElementById('cfg-max-position').value || '0'),
+                },
+                trading: {
+                    min_edge:             minEdge,
+                    default_order_size:   parseFloat(document.getElementById('cfg-order-size').value || '0'),
+                    min_order_size:       parseFloat(document.getElementById('cfg-min-order').value || '0'),
+                    max_order_size:       parseFloat(document.getElementById('cfg-max-order').value || '0'),
+                    min_hours_to_resolve: parseInt(document.getElementById('cfg-min-hours').value || '0'),
+                    max_days_to_resolve:  parseInt(document.getElementById('cfg-max-days').value || '0'),
+                },
+            };
+
+            // Only include credentials if the user typed something
+            const apiKey    = document.getElementById('cfg-api-key').value.trim();
+            const apiSecret = document.getElementById('cfg-api-secret').value.trim();
+            const passphrase = document.getElementById('cfg-passphrase').value.trim();
+            const privateKey = document.getElementById('cfg-private-key').value.trim();
+
+            const kalshiKey     = document.getElementById('cfg-kalshi-key').value.trim();
+            const kalshiPrivKey = document.getElementById('cfg-kalshi-privkey').value.trim();
+            const crossPlatform = document.getElementById('cfg-cross-platform').checked;
+
+            if (apiKey || apiSecret || passphrase || privateKey || kalshiKey || kalshiPrivKey) {
+                updates.api = {};
+                if (apiKey)        updates.api.api_key          = apiKey;
+                if (apiSecret)     updates.api.api_secret        = apiSecret;
+                if (passphrase)    updates.api.passphrase        = passphrase;
+                if (privateKey)    updates.api.private_key       = privateKey;
+                if (kalshiKey)     updates.api.kalshi_api_key    = kalshiKey;
+                if (kalshiPrivKey) updates.api.kalshi_private_key = kalshiPrivKey;
+            }
+
+            updates.mode = updates.mode || {};
+            updates.mode.cross_platform_enabled = crossPlatform;
+            updates.mode.kalshi_enabled         = crossPlatform;
+
+            try {
+                const res = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(updates),
+                });
+                const data = await res.json();
+                if (data.success) {
+                    msg.textContent = 'Saved. Restart the bot to apply.';
+                    msg.className = 'settings-msg ok';
+                    // Clear credential fields after save
+                    ['cfg-api-key','cfg-api-secret','cfg-passphrase','cfg-private-key','cfg-kalshi-key','cfg-kalshi-privkey'].forEach(id => {
+                        document.getElementById(id).value = '';
+                    });
+                } else {
+                    msg.textContent = 'Error: ' + (data.error || 'Unknown error');
+                    msg.className = 'settings-msg err';
+                }
+            } catch (e) {
+                msg.textContent = 'Failed to save: ' + e.message;
+                msg.className = 'settings-msg err';
+            }
+            btn.disabled = false;
+        }
+
         setInterval(() => {
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({type: 'ping'}));
             }
         }, 25000);
-        
-        // Fetch initial state via REST as backup
+
         async function fetchState() {
             try {
                 const response = await fetch('/api/state');
@@ -2418,12 +1906,9 @@ def get_embedded_html() -> str:
                 console.error('Failed to fetch state:', e);
             }
         }
-        
-        // Initial load
+
         connect();
         fetchState();
-        
-        // Periodic refresh as backup
         setInterval(fetchState, 5000);
     </script>
 </body>

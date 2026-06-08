@@ -13,7 +13,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from typing import Optional
 
@@ -95,40 +95,41 @@ class MarketMatcher:
         "market", "prediction", "bet", "odds", "win", "winner"
     }
     
-    # NFL team name mappings (full name -> abbreviations and variants)
+    # NFL team name mappings (full name -> unambiguous variants only — no 2-3 letter abbreviations
+    # that substring-match common English words like "ne"/"no"/"ind"/"was"/"car"/"ten")
     NFL_TEAMS = {
-        "arizona cardinals": ["cardinals", "arizona", "ari"],
-        "atlanta falcons": ["falcons", "atlanta", "atl"],
-        "baltimore ravens": ["ravens", "baltimore", "bal"],
-        "buffalo bills": ["bills", "buffalo", "buf"],
-        "carolina panthers": ["panthers", "carolina", "car"],
-        "chicago bears": ["bears", "chicago", "chi"],
-        "cincinnati bengals": ["bengals", "cincinnati", "cin"],
-        "cleveland browns": ["browns", "cleveland", "cle"],
-        "dallas cowboys": ["cowboys", "dallas", "dal"],
-        "denver broncos": ["broncos", "denver", "den"],
-        "detroit lions": ["lions", "detroit", "det"],
-        "green bay packers": ["packers", "green bay", "gb"],
-        "houston texans": ["texans", "houston", "hou"],
-        "indianapolis colts": ["colts", "indianapolis", "ind"],
-        "jacksonville jaguars": ["jaguars", "jacksonville", "jax"],
-        "kansas city chiefs": ["chiefs", "kansas city", "kc"],
-        "las vegas raiders": ["raiders", "las vegas", "lv"],
-        "los angeles chargers": ["chargers", "la chargers", "lac"],
-        "los angeles rams": ["rams", "la rams", "lar"],
-        "miami dolphins": ["dolphins", "miami", "mia"],
-        "minnesota vikings": ["vikings", "minnesota", "min"],
-        "new england patriots": ["patriots", "new england", "ne"],
-        "new orleans saints": ["saints", "new orleans", "no"],
-        "new york giants": ["giants", "ny giants", "nyg"],
-        "new york jets": ["jets", "ny jets", "nyj"],
-        "philadelphia eagles": ["eagles", "philadelphia", "phi"],
-        "pittsburgh steelers": ["steelers", "pittsburgh", "pit"],
-        "san francisco 49ers": ["49ers", "san francisco", "sf"],
-        "seattle seahawks": ["seahawks", "seattle", "sea"],
-        "tampa bay buccaneers": ["buccaneers", "tampa bay", "tb"],
-        "tennessee titans": ["titans", "tennessee", "ten"],
-        "washington commanders": ["commanders", "washington", "was"],
+        "arizona cardinals": ["cardinals", "arizona"],
+        "atlanta falcons": ["falcons", "atlanta"],
+        "baltimore ravens": ["ravens", "baltimore"],
+        "buffalo bills": ["bills", "buffalo"],
+        "carolina panthers": ["panthers", "carolina"],
+        "chicago bears": ["bears", "chicago"],
+        "cincinnati bengals": ["bengals", "cincinnati"],
+        "cleveland browns": ["browns", "cleveland"],
+        "dallas cowboys": ["cowboys", "dallas"],
+        "denver broncos": ["broncos", "denver"],
+        "detroit lions": ["lions", "detroit"],
+        "green bay packers": ["packers", "green bay"],
+        "houston texans": ["texans", "houston"],
+        "indianapolis colts": ["colts", "indianapolis"],
+        "jacksonville jaguars": ["jaguars", "jacksonville"],
+        "kansas city chiefs": ["chiefs", "kansas city"],
+        "las vegas raiders": ["raiders", "las vegas"],
+        "los angeles chargers": ["chargers", "la chargers"],
+        "los angeles rams": ["rams", "la rams"],
+        "miami dolphins": ["dolphins", "miami"],
+        "minnesota vikings": ["vikings", "minnesota"],
+        "new england patriots": ["patriots", "new england"],
+        "new orleans saints": ["saints", "new orleans"],
+        "new york giants": ["giants", "ny giants"],
+        "new york jets": ["jets", "ny jets"],
+        "philadelphia eagles": ["eagles", "philadelphia"],
+        "pittsburgh steelers": ["steelers", "pittsburgh"],
+        "san francisco 49ers": ["49ers", "san francisco"],
+        "seattle seahawks": ["seahawks", "seattle"],
+        "tampa bay buccaneers": ["buccaneers", "tampa bay"],
+        "tennessee titans": ["titans", "tennessee"],
+        "washington commanders": ["commanders", "washington"],
     }
     
     # NBA teams
@@ -165,14 +166,15 @@ class MarketMatcher:
         "san antonio spurs": ["spurs", "san antonio"],
     }
     
-    def __init__(self, min_similarity: float = 0.5):  # Higher threshold for quality
-        """
-        Initialize matcher.
-        
-        Args:
-            min_similarity: Minimum similarity score (0-1) to consider a match
-        """
+    def __init__(
+        self,
+        min_similarity: float = 0.65,
+        max_days_to_resolve: int = 3,
+        min_hours_to_resolve: int = 4,
+    ):
         self.min_similarity = min_similarity
+        self.max_days_to_resolve = max_days_to_resolve
+        self.min_hours_to_resolve = min_hours_to_resolve
         self._matched_pairs: dict[str, MarketPair] = {}
         
         # Build reverse lookup for team names
@@ -191,19 +193,18 @@ class MarketMatcher:
         return ' '.join(words)
     
     def extract_teams(self, text: str) -> list[str]:
-        """Extract team names from text."""
+        """Extract team names from text using word-boundary matching."""
         text_lower = text.lower()
         found_teams = []
-        
-        # Check for team names (longest match first)
+
+        # Check for team names (longest match first) using word boundaries
         for team_key in sorted(self._team_lookup.keys(), key=len, reverse=True):
-            if team_key in text_lower:
+            if re.search(r'\b' + re.escape(team_key) + r'\b', text_lower):
                 canonical = self._team_lookup[team_key]
                 if canonical not in found_teams:
                     found_teams.append(canonical)
-                    # Remove from text to avoid double matches
-                    text_lower = text_lower.replace(team_key, "")
-        
+                    text_lower = re.sub(r'\b' + re.escape(team_key) + r'\b', ' ', text_lower)
+
         return found_teams
     
     def extract_key_entities(self, text: str) -> set[str]:
@@ -435,8 +436,8 @@ class MarketMatcher:
         if any(x in text_lower for x in sports_keywords):
             return 'sports'
         
-        # Check for team names
-        if any(x in text_lower for x in self._team_lookup.keys()):
+        # Check for team names (word-boundary match to avoid substring collisions)
+        if any(re.search(r'\b' + re.escape(k) + r'\b', text_lower) for k in self._team_lookup.keys()):
             return 'sports'
         
         # Entertainment
@@ -451,109 +452,162 @@ class MarketMatcher:
         
         return 'other'
     
+    @staticmethod
+    def _is_parlay_market(title: str) -> bool:
+        """Kalshi combo/parlay markets list multiple outcomes separated by commas.
+        They can't map to a single Polymarket binary — skip them."""
+        t = title.strip().lower()
+        # Format: "yes PlayerA,yes PlayerB,..." or "no TeamA wins,no TeamB wins,..."
+        if re.match(r'^(yes|no)\s+\S', t) and t.count(',') >= 2:
+            return True
+        return False
+
+    @staticmethod
+    def _tokenize(text: str) -> set[str]:
+        """Extract meaningful tokens for inverted-index matching."""
+        noise = {
+            "will", "the", "a", "an", "be", "to", "in", "on", "by", "at",
+            "what", "who", "which", "when", "is", "are", "was", "were",
+            "market", "prediction", "bet", "odds", "win", "winner", "yes", "no",
+            "for", "of", "and", "or", "not", "this", "that", "with", "has",
+        }
+        tokens = re.findall(r'\b[a-zA-Z]{3,}\b', text.lower())
+        return {t for t in tokens if t not in noise}
+
     async def find_matches(
         self,
         polymarket_markets: list[Market],
         kalshi_markets: list,  # list[KalshiMarket]
-        on_progress: callable = None,  # Callback for progress updates
+        on_progress: callable = None,
     ) -> list[MarketPair]:
         """
-        Find matching markets between platforms using category-based matching.
-        
-        Args:
-            polymarket_markets: List of Polymarket markets
-            kalshi_markets: List of Kalshi markets
-            on_progress: Optional callback(checked, total, matches_found) for live updates
-            
-        Returns:
-            List of matched market pairs
+        Find matching markets between platforms using inverted-index pre-filtering.
+
+        Instead of O(N×M) brute-force, builds a token → kalshi_markets index so
+        each Polymarket market only runs full similarity on the small set of Kalshi
+        markets that share at least MIN_SHARED_TOKENS keywords. Typical speedup: 50–200×.
         """
-        import asyncio
-        
+        MIN_SHARED_TOKENS = 2   # candidates must share at least this many tokens
         matches = []
-        
-        # Get all active markets
-        active_poly = [m for m in polymarket_markets if m.active]
-        active_kalshi = [m for m in kalshi_markets if m.is_active]
-        
-        # Group by category for faster matching
-        logger.info("Categorizing markets for faster matching...")
-        
-        poly_by_cat: dict[str, list] = {}
-        for m in active_poly:
-            cat = self._categorize_market(m.question)
-            if cat not in poly_by_cat:
-                poly_by_cat[cat] = []
-            poly_by_cat[cat].append(m)
-        
-        kalshi_by_cat: dict[str, list] = {}
-        for m in active_kalshi:
-            cat = self._categorize_market(m.title)
-            if cat not in kalshi_by_cat:
-                kalshi_by_cat[cat] = []
-            kalshi_by_cat[cat].append(m)
-        
-        # Log category breakdown
-        logger.info("=== CATEGORY BREAKDOWN ===")
-        for cat in set(list(poly_by_cat.keys()) + list(kalshi_by_cat.keys())):
-            p_count = len(poly_by_cat.get(cat, []))
-            k_count = len(kalshi_by_cat.get(cat, []))
-            logger.info(f"  {cat}: Polymarket={p_count}, Kalshi={k_count}")
-        
-        # Calculate total comparisons (only within categories)
-        total_comparisons = sum(
-            len(poly_by_cat.get(cat, [])) * len(kalshi_by_cat.get(cat, []))
-            for cat in set(list(poly_by_cat.keys()) + list(kalshi_by_cat.keys()))
+
+        now = datetime.now(timezone.utc)
+        deadline = now + timedelta(days=self.max_days_to_resolve) if self.max_days_to_resolve > 0 else None
+        floor = now + timedelta(hours=self.min_hours_to_resolve) if self.min_hours_to_resolve > 0 else None
+
+        def _make_aware(dt):
+            if dt is None:
+                return None
+            if dt.tzinfo is None:
+                return dt.replace(tzinfo=timezone.utc)
+            return dt
+
+        def poly_within_window(m) -> bool:
+            if not m.active:
+                return False
+            end = _make_aware(m.end_date)
+            if end is None:
+                return True
+            if floor is not None and end < floor:
+                return False
+            if deadline is not None and end > deadline:
+                return False
+            return True
+
+        def kalshi_within_window(m) -> bool:
+            if not m.is_active:
+                return False
+            expiry = _make_aware(m.close_time or m.expiration_time)
+            if expiry is None:
+                return True
+            if floor is not None and expiry < floor:
+                return False
+            if deadline is not None and expiry > deadline:
+                return False
+            return True
+
+        active_poly = [m for m in polymarket_markets if poly_within_window(m)]
+
+        # Filter out Kalshi parlay/combo markets — they list multiple outcomes and
+        # can never map 1:1 to a single Polymarket binary question.
+        active_kalshi_raw = [m for m in kalshi_markets if kalshi_within_window(m)]
+        active_kalshi = [m for m in active_kalshi_raw if not self._is_parlay_market(m.title)]
+
+        logger.info(
+            f"Resolution window: {self.min_hours_to_resolve}h–{self.max_days_to_resolve}d | "
+            f"Polymarket: {len(active_poly)}, Kalshi: {len(active_kalshi)} "
+            f"(filtered {len(active_kalshi_raw) - len(active_kalshi)} parlay markets)"
         )
-        
-        logger.info(f"Total comparisons (category-based): {total_comparisons:,}")
-        logger.info(f"(vs {len(active_poly) * len(active_kalshi):,} if matching all-to-all)")
-        
-        checked = 0
-        
-        # Match within each category (skip 'other' - too noisy)
+
+        # Categorize
+        logger.info("Categorizing and building inverted index...")
+
+        from collections import defaultdict
+
+        poly_by_cat: dict[str, list] = defaultdict(list)
+        for m in active_poly:
+            poly_by_cat[self._categorize_market(m.question)].append(m)
+
+        kalshi_by_cat: dict[str, list] = defaultdict(list)
+        for m in active_kalshi:
+            kalshi_by_cat[self._categorize_market(m.title)].append(m)
+
+        logger.info("=== CATEGORY BREAKDOWN ===")
+        all_cats = set(list(poly_by_cat.keys()) + list(kalshi_by_cat.keys()))
+        for cat in sorted(all_cats):
+            logger.info(f"  {cat}: Polymarket={len(poly_by_cat.get(cat, []))}, Kalshi={len(kalshi_by_cat.get(cat, []))}")
+
         priority_categories = ['sports', 'politics', 'crypto', 'finance', 'entertainment', 'tech']
-        
+        checked = 0
+        total_candidates = 0
+
         for category in priority_categories:
-            poly_markets = poly_by_cat.get(category, [])
+            poly_markets_cat = poly_by_cat.get(category, [])
             kalshi_markets_cat = kalshi_by_cat.get(category, [])
-            
-            if not poly_markets or not kalshi_markets_cat:
+
+            if not poly_markets_cat or not kalshi_markets_cat:
                 continue
-            
-            logger.info(f"Matching {category}: {len(poly_markets)} x {len(kalshi_markets_cat)}")
-            
-            for poly_market in poly_markets:
+
+            # Build inverted index: token → list of Kalshi markets
+            kalshi_index: dict[str, list] = defaultdict(list)
+            for km in kalshi_markets_cat:
+                for token in self._tokenize(km.title):
+                    kalshi_index[token].append(km)
+
+            logger.info(
+                f"Matching {category}: {len(poly_markets_cat)} Poly × {len(kalshi_markets_cat)} Kalshi "
+                f"({len(kalshi_index)} index tokens)"
+            )
+
+            # Build ticker → market lookup for this category
+            kalshi_by_ticker = {km.ticker: km for km in kalshi_markets_cat}
+
+            for poly_market in poly_markets_cat:
+                poly_tokens = self._tokenize(poly_market.question)
+
+                # Count shared tokens per Kalshi market (key by ticker — hashable)
+                candidate_scores: dict[str, int] = defaultdict(int)
+                for token in poly_tokens:
+                    for km in kalshi_index.get(token, []):
+                        candidate_scores[km.ticker] += 1
+
+                # Only run full similarity on candidates sharing enough tokens
+                candidates = [
+                    kalshi_by_ticker[ticker]
+                    for ticker, cnt in candidate_scores.items()
+                    if cnt >= MIN_SHARED_TOKENS
+                ]
+                total_candidates += len(candidates)
+
                 best_match = None
                 best_score = 0.0
-                
-                for kalshi_market in kalshi_markets_cat:
-                    score = self.calculate_similarity(
-                        poly_market.question,
-                        kalshi_market.title
-                    )
-                    
+
+                for km in candidates:
+                    score = self.calculate_similarity(poly_market.question, km.title)
                     if score > best_score:
                         best_score = score
-                        best_match = kalshi_market
-                    
+                        best_match = km
                     checked += 1
-                
-                # Yield VERY frequently to keep event loop responsive
-                if checked % 500 == 0:
-                    await asyncio.sleep(0.01)  # Small sleep to let web requests through
-                    pct = (checked / total_comparisons * 100) if total_comparisons > 0 else 0
-                    
-                    if checked % 5000 == 0:
-                        logger.info(f"Progress: {checked:,}/{total_comparisons:,} ({pct:.1f}%) - {len(matches)} matches")
-                    
-                    if on_progress:
-                        try:
-                            on_progress(checked, total_comparisons, len(matches))
-                        except:
-                            pass
-                
-                # After checking all Kalshi markets for this Poly market
+
                 if best_match and best_score >= self.min_similarity:
                     pair = MarketPair(
                         polymarket_id=poly_market.market_id,
@@ -565,13 +619,23 @@ class MarketMatcher:
                     )
                     matches.append(pair)
                     self._matched_pairs[pair.pair_id] = pair
-                    
                     logger.info(
-                        f"MATCHED [{category}]: '{poly_market.question[:35]}...' <-> '{best_match.title[:35]}...' "
+                        f"MATCHED [{category}]: '{poly_market.question[:40]}' <-> '{best_match.title[:40]}' "
                         f"(score: {best_score:.2f})"
                     )
-        
-        logger.info(f"=== MATCHING COMPLETE: {len(matches)} pairs found ===")
+
+                if on_progress:
+                    try:
+                        on_progress(checked, max(total_candidates, 1), len(matches))
+                    except Exception:
+                        pass
+
+            await asyncio.sleep(0)  # yield to event loop between categories
+
+        logger.info(
+            f"=== MATCHING COMPLETE: {len(matches)} pairs | "
+            f"{checked:,} similarity checks (vs {len(active_poly) * len(active_kalshi):,} brute-force) ==="
+        )
         return matches
     
     def get_cached_pairs(self) -> list[MarketPair]:
@@ -593,22 +657,31 @@ class CrossPlatformArbEngine:
         polymarket_taker_fee: float = 0.015,  # 1.5%
         kalshi_taker_fee: float = 0.01,  # ~1% estimate
         gas_cost: float = 0.02,  # Gas cost per order
+        max_days_to_resolve: int = 3,  # Skip markets resolving beyond this (0 = no filter)
+        min_hours_to_resolve: int = 4,  # Skip markets resolving sooner than this (stale book risk)
     ):
         """
         Initialize cross-platform arb engine.
-        
+
         Args:
             min_edge: Minimum edge required (after fees) to signal
             polymarket_taker_fee: Polymarket taker fee rate
             kalshi_taker_fee: Kalshi taker fee rate
             gas_cost: Estimated gas cost per order
+            max_days_to_resolve: Only consider markets resolving within this many days
+            min_hours_to_resolve: Skip markets expiring sooner than this many hours
         """
         self.min_edge = min_edge
         self.polymarket_taker_fee = polymarket_taker_fee
         self.kalshi_taker_fee = kalshi_taker_fee
         self.gas_cost = gas_cost
-        
-        self.matcher = MarketMatcher()
+        self.max_days_to_resolve = max_days_to_resolve
+        self.min_hours_to_resolve = min_hours_to_resolve
+
+        self.matcher = MarketMatcher(
+            max_days_to_resolve=max_days_to_resolve,
+            min_hours_to_resolve=min_hours_to_resolve,
+        )
         self._opportunities: list[CrossPlatformOpportunity] = []
         self._opportunity_count = 0
     

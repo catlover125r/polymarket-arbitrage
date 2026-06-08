@@ -129,6 +129,8 @@ class TradingBot:
             default_order_size=self.config.trading.default_order_size,
             min_order_size=self.config.trading.min_order_size,
             max_order_size=self.config.trading.max_order_size,
+            max_days_to_resolve=self.config.trading.max_days_to_resolve,
+            min_hours_to_resolve=self.config.trading.min_hours_to_resolve,
         ))
         
         # Initialize data feed
@@ -306,6 +308,8 @@ async def run_backtest(config: BotConfig, duration: float = 300.0) -> None:
         mm_enabled=config.trading.mm_enabled,
         tick_size=config.trading.tick_size,
         default_order_size=config.trading.default_order_size,
+        max_days_to_resolve=config.trading.max_days_to_resolve,
+        min_hours_to_resolve=config.trading.min_hours_to_resolve,
     ))
     
     # Use placeholder client for execution

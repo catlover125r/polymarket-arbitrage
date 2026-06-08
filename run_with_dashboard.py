@@ -30,6 +30,7 @@ from core.execution import ExecutionEngine, ExecutionConfig
 from core.risk_manager import RiskManager, RiskConfig
 from core.portfolio import Portfolio
 from core.cross_platform_arb import CrossPlatformArbEngine, MarketMatcher
+from core.cross_platform_executor import CrossPlatformExecutor
 from utils.config_loader import load_config, BotConfig
 from utils.logging_utils import setup_logging
 from dashboard.server import app, dashboard_state
@@ -59,6 +60,7 @@ class TradingBotWithDashboard:
         # Components - Kalshi (cross-platform)
         self.kalshi_client = None
         self.cross_platform_engine = None
+        self.cross_platform_executor = None
         self.market_matcher = None
         self._kalshi_markets = []
         self._matched_pairs = []
@@ -95,17 +97,37 @@ class TradingBotWithDashboard:
         if self.config.mode.cross_platform_enabled and self.config.mode.kalshi_enabled:
             logger.info("Initializing Kalshi client for cross-platform arbitrage...")
             self.kalshi_client = KalshiClient(
+                api_key=self.config.api.kalshi_api_key,
+                private_key_pem=self.config.api.kalshi_private_key,
                 timeout=self.config.api.timeout_seconds,
                 max_retries=self.config.api.max_retries,
                 dry_run=self.config.is_dry_run,
             )
-            
+
             # Initialize cross-platform arbitrage engine
+            # Use a wider resolution window than bundle arb: both legs settle at resolution
+            # regardless of timing, so longer-dated markets are fine for cross-platform.
             self.cross_platform_engine = CrossPlatformArbEngine(
                 min_edge=self.config.trading.min_edge,
+                max_days_to_resolve=30,   # wider ceiling — hold both legs to resolution
+                min_hours_to_resolve=1,   # still skip markets expiring within the hour
             )
             self.market_matcher = self.cross_platform_engine.matcher
-            
+
+            # Initialize executor (handles actual order placement on both legs)
+            self.cross_platform_executor = CrossPlatformExecutor(
+                polymarket_client=self.client,
+                kalshi_client=self.kalshi_client,
+                dry_run=self.config.is_dry_run,
+            )
+
+            if self.kalshi_client.can_trade:
+                logger.info("Kalshi credentials loaded — LIVE cross-platform trading enabled")
+            elif self.config.is_dry_run:
+                logger.info("Dry-run mode — cross-platform trades will be simulated")
+            else:
+                logger.warning("Kalshi credentials missing — cross-platform arb will detect but not execute")
+
             # Start Kalshi monitoring in background
             asyncio.create_task(self._start_kalshi_monitoring())
         
@@ -307,8 +329,8 @@ class TradingBotWithDashboard:
                 # Set initial status
                 dashboard_state.cross_platform["matching_status"] = "starting"
                 
-                # Start matching as a background task (dashboard will show progress)
-                asyncio.create_task(self._run_matching_background(polymarket_markets))
+                # Await matching directly so the Kalshi HTTP session stays open
+                await self._run_matching_background(polymarket_markets)
     
     async def _run_matching_background(self, polymarket_markets: list) -> None:
         """Run market matching in a thread pool so dashboard stays fully responsive."""
@@ -367,7 +389,7 @@ class TradingBotWithDashboard:
             dashboard_state.cross_platform["matched_pairs"] = len(self._matched_pairs)
             
             logger.info(f"✓ Matching complete! Found {len(self._matched_pairs)} pairs")
-            
+
             # Prepare matched pairs data for dashboard display
             matched_pairs_display = []
             for pair in self._matched_pairs[:50]:
@@ -377,15 +399,109 @@ class TradingBotWithDashboard:
                     "similarity": pair.similarity_score,
                     "category": pair.category,
                 })
-            
+
             dashboard_state.cross_platform["matched_pairs_data"] = matched_pairs_display
-            
+
+            # Scan runs inside the same context so the Kalshi HTTP session stays open
+            if self._matched_pairs:
+                await self._scan_cross_platform_opportunities()
+
         except Exception as e:
             logger.error(f"Matching error: {e}")
             import traceback
             traceback.print_exc()
             dashboard_state.cross_platform["matching_status"] = "error"
     
+    async def _scan_cross_platform_opportunities(self) -> None:
+        """
+        Continuously scan matched market pairs for cross-platform arb.
+
+        Rotates through all matched pairs, fetches live order books from both
+        platforms, checks for edge, and executes when found.
+        """
+        logger.info(f"Starting cross-platform scan over {len(self._matched_pairs)} pairs")
+        scan_delay = 2.0  # seconds between full rotations per pair
+
+        while self._running:
+            try:
+                for pair in list(self._matched_pairs):
+                    if not self._running:
+                        break
+
+                    # Fetch Polymarket order book from live data feed cache
+                    poly_ob = (
+                        self.data_feed.get_order_book(pair.polymarket_id)
+                        if self.data_feed
+                        else None
+                    )
+                    if not poly_ob:
+                        # Fall back to REST fetch if WebSocket hasn't delivered yet
+                        try:
+                            poly_ob = await self.client.get_orderbook(pair.polymarket_id)
+                        except Exception:
+                            pass
+                    if not poly_ob:
+                        continue
+
+                    # Fetch Kalshi order book live
+                    kalshi_ob = await self.kalshi_client.get_orderbook_unified(pair.kalshi_ticker)
+                    if not kalshi_ob:
+                        continue
+
+                    # Log price snapshot every full rotation for diagnostics
+                    logger.debug(
+                        f"SCAN [{pair.category}] {pair.polymarket_question[:30]} | "
+                        f"Poly YES ask={poly_ob.best_ask_yes:.3f} bid={poly_ob.best_bid_yes:.3f} | "
+                        f"Kalshi YES ask={kalshi_ob.best_ask_yes} bid={kalshi_ob.best_bid_yes}"
+                    )
+
+                    # Check for arb
+                    opp = self.cross_platform_engine.check_arbitrage(pair, poly_ob, kalshi_ob)
+
+                    if opp:
+                        logger.info(f"CROSS-PLATFORM OPPORTUNITY: {opp}")
+
+                        # Push to dashboard
+                        dashboard_state.cross_platform.setdefault("opportunities", [])
+                        dashboard_state.cross_platform["opportunities"].insert(0, {
+                            "id": opp.opportunity_id,
+                            "market": pair.polymarket_question[:60],
+                            "buy_platform": opp.buy_platform,
+                            "sell_platform": opp.sell_platform,
+                            "token": opp.token,
+                            "buy_price": opp.buy_price,
+                            "sell_price": opp.sell_price,
+                            "edge_pct": opp.edge_pct,
+                            "suggested_size": opp.suggested_size,
+                        })
+                        # Keep only last 20
+                        dashboard_state.cross_platform["opportunities"] = \
+                            dashboard_state.cross_platform["opportunities"][:20]
+
+                        # Execute if risk allows
+                        if (
+                            self.cross_platform_executor
+                            and self.risk_manager.within_global_limits()
+                        ):
+                            trade_size = min(
+                                opp.suggested_size,
+                                self.config.trading.default_order_size,
+                                self.config.risk.max_position_per_market,
+                            )
+                            asyncio.create_task(
+                                self.cross_platform_executor.execute(opp, trade_size)
+                            )
+
+                    await asyncio.sleep(0.1)  # Small yield between pairs
+
+                await asyncio.sleep(scan_delay)
+
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Cross-platform scan error: {e}")
+                await asyncio.sleep(5.0)
+
     async def stop(self) -> None:
         """Stop everything gracefully."""
         logger.info("Shutting down...")

@@ -538,9 +538,9 @@ class PolymarketClient(BasePolymarketClient):
         # Simulate realistic prices with occasional mispricings
         yes_mid = 0.50 + random.uniform(-0.30, 0.30)
         
-        # 20% chance of significant mispricing (arb opportunity!)
-        if random.random() < 0.20:
-            inefficiency = random.uniform(-0.08, 0.08)  # Bigger mispricing
+        # 30% chance of significant mispricing (arb opportunity!)
+        if random.random() < 0.30:
+            inefficiency = random.uniform(-0.15, 0.05)  # Skewed negative = bundle arb
         else:
             inefficiency = random.uniform(-0.02, 0.02)  # Normal slight inefficiency
         

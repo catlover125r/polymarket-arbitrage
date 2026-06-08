@@ -11,7 +11,7 @@
 
 [Features](#-features) • [Demo](#-demo) • [Quick Start](#-quick-start) • [Dashboard](#-live-dashboard) • [Configuration](#%EF%B8%8F-configuration)
 
-**Author: [ImMike](https://github.com/ImMike)**
+**Author: [catlover125r](https://github.com/catlover125r)**
 
 </div>
 
@@ -136,7 +136,7 @@ polymarket-arbitrage/
 ### 1. Clone & Install
 
 ```bash
-git clone https://github.com/ImMike/polymarket-arbitrage.git
+git clone https://github.com/catlover125r/polymarket-arbitrage.git
 cd polymarket-arbitrage
 
 # Create virtual environment (recommended)
@@ -391,9 +391,9 @@ MIT License - See [LICENSE](LICENSE) for details
 
 ## 👤 Author
 
-**[ImMike](https://github.com/ImMike)**
+**[catlover125r](https://github.com/catlover125r)**
 
-- GitHub: [@ImMike](https://github.com/ImMike)
+- GitHub: [@catlover125r](https://github.com/catlover125r)
 
 ---
 
@@ -411,6 +411,6 @@ MIT License - See [LICENSE](LICENSE) for details
 
 **⚠️ Disclaimer**: This software is for educational purposes. Trading prediction markets involves risk of loss. Past performance does not guarantee future results. Always do your own research.
 
-Made with ☕ and Python by [ImMike](https://github.com/ImMike)
+Made with ☕ and Python by [catlover125r](https://github.com/catlover125r)
 
 </div>
